@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { WebSocketServer } from 'ws';
-import { DIFFICULTY } from '../shared/game/modes.js';
+import { DIFFICULTY, ALL_MODES } from '../shared/game/modes.js';
 import { cleanOutfit } from '../shared/game/outfit.js';
 import { cleanInput } from '../shared/net/proto.js';
 const DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -40,7 +40,7 @@ const rooms = new Map();
 class Room {
   constructor(host) {
     do this.code = code(); while (rooms.has(this.code));
-    this.members = []; this.hostId = host.id; this.state = 'lobby'; this.cfg = { bots: 2, difficulty: 'normal' }; this.lastActive = Date.now();
+    this.members = []; this.hostId = host.id; this.state = 'lobby'; this.cfg = { bots: 2, difficulty: 'normal', modes: ['?', '?', '?'] }; this.lastActive = Date.now();
     rooms.set(this.code, this);
   }
   get host() { return this.members.find((m) => m.id === this.hostId); }
@@ -58,7 +58,7 @@ class Room {
   startSeries() {
     this.state = 'game';
     const humans = this.members.filter((m) => m.ws);
-    this.send(this.host, { t: 'hostStart', members: humans.map((m) => ({ id: m.id, outfit: m.outfit, connected: true })), cfg: this.cfg, modes: process.env.MODES ? process.env.MODES.split(',') : null });   // (MODES=lasso,joute,… : épreuves imposées)
+    this.send(this.host, { t: 'hostStart', members: humans.map((m) => ({ id: m.id, outfit: m.outfit, connected: true })), cfg: this.cfg, modes: process.env.MODES ? process.env.MODES.split(',') : this.cfg.modes || null });   // (MODES=lasso,joute,… : épreuves imposées)
     log(`salle ${this.code} : série lancée chez l'hôte (${humans.length} joueur(s), ${this.cfg.bots} IA)`);
   }
   backToLobby() { this.state = 'lobby'; for (const m of this.members) m.ready = false; this.broadcast({ t: 'phase', phase: 'lobby' }); this.pushLobby(); }
@@ -98,7 +98,7 @@ wss.on('connection', (ws) => {
       }
       case 'outfit': if (me && room?.state === 'lobby') { me.outfit = cleanOutfit(msg.outfit); room.pushLobby(); } break;
       case 'ready': if (me && room?.state === 'lobby') { me.ready = !!msg.ready; room.pushLobby(); } break;
-      case 'cfg': if (me && room && room.hostId === me.id && room.state === 'lobby') { room.cfg = { bots: Math.max(0, Math.min(7, +msg.cfg?.bots || 0)), difficulty: DIFFICULTY[msg.cfg?.difficulty] ? msg.cfg.difficulty : 'normal' }; room.pushLobby(); } break;
+      case 'cfg': if (me && room && room.hostId === me.id && room.state === 'lobby') { room.cfg = { bots: Math.max(0, Math.min(7, +msg.cfg?.bots || 0)), difficulty: DIFFICULTY[msg.cfg?.difficulty] ? msg.cfg.difficulty : 'normal', modes: [0, 1, 2].map((i) => (ALL_MODES.includes(msg.cfg?.modes?.[i]) ? msg.cfg.modes[i] : '?')) }; room.pushLobby(); } break;
       case 'start': if (me && room && room.hostId === me.id && room.state === 'lobby') {
         const humans = room.members.filter((m) => m.ws);
         if (humans.some((m) => !m.ready && m !== me)) return reply({ t: 'error', error: 'Tout le monde n’est pas prêt.' });

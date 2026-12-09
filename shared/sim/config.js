@@ -169,6 +169,12 @@ export const CFG = {
 
   // Chute
   fallTilt: 55,
+  calmAfterHit: 1.5,      // s : après un coup reçu, seuils de chute normaux ; sinon on tient mieux (faux pas, meubles, marche)
+  calmTiltBonus: 15,      // degrés de plus avant de basculer sans coup reçu
+  calmLowT: 1.8,          // accroupi trop bas : durée × 1.8 sans coup reçu
+  calmLowK: 0.8,
+  calmShoveK: 0.35,       // perte de contrôle d'une bousculade × 0.35 sans coup reçu          // seuil de hauteur immédiat × 0.8 sans coup reçu
+
   fallHeight: 0.5,        // fraction de la hauteur du CdM debout
   fallenMinTime: 1.5,
   getupTime: 0.9,          // s : relevé rapide

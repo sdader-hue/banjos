@@ -429,14 +429,21 @@ export class Humanoid {
     if (st === STATE.STAND || st === STATE.AIR) {
       // accroupi très bas : chute seulement si ça dure (on peut se ré-étendre)
       // (on descend une marche : le pied d'appui est encore sur la marche du dessus ; « trop bas » se juge alors par rapport au sol sous le bassin)
-      const fy = this.floorY ?? groundY, hFall = fy < groundY - 0.06 && groundY - fy < 0.8 ? Math.max(hCom, com.y - fy) : hCom;
+      const fy = this.floorY ?? groundY; let hFall = fy < groundY - 0.06 && groundY - fy < 0.8 ? Math.max(hCom, com.y - fy) : hCom;
+      // (bassin au-dessus d'une table / d'une chaise alors que les pieds sont plus bas, à côté : la hauteur se juge depuis les pieds,
+      //  sinon on « tombe » en frôlant un meuble sans avoir rien reçu)
+      { let fMin = Infinity; for (const l of this.legs) fMin = Math.min(fMin, l.foot.rb.translation().y);
+        const ref = Math.max(groundY, fy); if (ref > fMin + 0.02) hFall = Math.max(hFall, com.y - (fMin - 0.08)); }
       this.lowT = hFall < this.comRest * CFG.fallHeight && nContact > 0 ? (this.lowT || 0) + dt : 0;
       // (sur ses deux pieds et droit : écrasé dans une foule, on plie mais on se redresse - on ne tombe que si ça dure, ou bien plus bas)
       const braced = nContact >= 2 && tilt < 30;
-      const lowCom = this.lowT > (braced ? 0.9 : 0.5) || hFall < this.comRest * CFG.fallHeight * (braced ? 0.55 : 0.75);
+      // (sans coup reçu récemment, le personnage tient bien mieux : le ragdoll doit venir surtout des coups, pas d'un faux pas)
+      const calm = !(this.lastImpact && this.t - this.lastImpact.t < CFG.calmAfterHit && this.lastImpact.J > 20) && !this.ko;
+      const cK = calm ? CFG.calmLowK : 1, tiltLim = CFG.fallTilt + (calm ? CFG.calmTiltBonus : 0);
+      const lowCom = this.lowT > (braced ? 0.9 : 0.5) * (calm ? CFG.calmLowT : 1) || hFall < this.comRest * CFG.fallHeight * (braced ? 0.55 : 0.75) * cK;
       // (juste après avoir lâché une barre, en plein vol : le corps penché n'est pas une chute, on peut encore rattraper la suivante)
       const flying = st === STATE.AIR && nContact === 0 && this.t < (this.releasedT ?? -9) + 0.7;
-      if (!flying && (tilt > CFG.fallTilt || lowCom)) { this.fallCause = tilt > CFG.fallTilt ? 'tilt' : 'low'; if (globalThis.DBG_FALL) globalThis.DBG_FALL(this, { hCom, comY: com.y, groundY, floorY: this.floorY, tilt, nContact, legs: this.legs.map((l) => [l.contact, +l.groundY.toFixed(2), +(l.loadS||0).toFixed(0), +l.foot.rb.translation().y.toFixed(2)]) }); this.setState(STATE.FALLEN); }
+      if (!flying && (tilt > tiltLim || lowCom)) { this.fallCause = tilt > tiltLim ? 'tilt' : 'low'; if (globalThis.DBG_FALL) globalThis.DBG_FALL(this, { hCom, comY: com.y, groundY, floorY: this.floorY, tilt, nContact, legs: this.legs.map((l) => [l.contact, +l.groundY.toFixed(2), +(l.loadS||0).toFixed(0), +l.foot.rb.translation().y.toFixed(2)]) }); this.setState(STATE.FALLEN); }
       else if (st === STATE.STAND && nContact === 0 && this.stateTime > 0.15) this.setState(STATE.AIR);
       else if (st === STATE.AIR && nContact > 0 && this.jumpT <= 0 && this.stateTime > 0.1 && this.t > (this.airLockT || 0)) {
         // réception : plus on tombe de haut, plus les jambes encaissent ; trop haut = on s'écroule (ragdoll)
@@ -900,7 +907,9 @@ export class Humanoid {
     // (pas pendant nos propres attaques : l'élan d'un coup ou d'une poussée qui touche n'est pas une bousculade)
     const ownAttack = this.shove || this.arms.some((a) => a.phase === 'strike' || (a.phase === 'recover' && a.t < 0.3));
     const shoved = ownAttack ? 0 : M.clamp((Math.hypot(vH.x - this.vDes.x, vH.z - this.vDes.z) - CFG.ctrlShoveTol) / CFG.ctrlShoveTol, 0, 1);
-    if (shoved > 0.5) this.ctrlLoss = Math.max(this.ctrlLoss || 0, 0.3 * shoved);
+    // (bousculade sans coup reçu - demi-tour brusque, épaule dans un meuble, frôler quelqu'un : on garde la main bien plus)
+    const calmS = !(this.lastImpact && this.t - this.lastImpact.t < CFG.calmAfterHit && this.lastImpact.J > 20);
+    if (shoved > 0.5) this.ctrlLoss = Math.max(this.ctrlLoss || 0, 0.3 * shoved * (calmS ? CFG.calmShoveK : 1));
     // bloqué ou bousculé : la vitesse voulue "accepte" la vitesse réelle (sinon on lutte indéfiniment contre un mur)
     if (shoved > 0) { const k = Math.min(1, dt * 10) * shoved; this.vDes.x += (vH.x - this.vDes.x) * k; this.vDes.z += (vH.z - this.vDes.z) * k; }
     const ctrl = CFG.control * (1 - CFG.drunkCtrlLoss * M.clamp((d - 0.6) / 1.2, 0, 1)) * Math.pow(this.muscle ?? 1, CFG.muscleCtrlPow) * tiltFade * (1 - shoved) * (1 - Math.min(1, this.ctrlLoss / 0.4)) * (sup.length ? 1 : 0.35) * (1 - 0.5 * Math.min(1, (this.stunT || 0)));
@@ -1433,7 +1442,8 @@ export class Humanoid {
     const g = CFG.gravity, dx = P.x - from.x, dz = P.z - from.z, dy = P.y - from.y, x = Math.hypot(dx, dz);
     if (x < 0.4) return null;
     const vMin = Math.sqrt(Math.max(0, g * (dy + Math.hypot(dy, x)))) * 1.02;   // (vitesse minimale pour atteindre le point : tir optimal)
-    const v = vMin > spMax ? spMax : Math.max(sp, vMin);
+    if (vMin > spMax * 1.08) return null;   // (hors de portée : pas de tir en cloche à pleine vitesse vers le point, on lance droit dans la direction visée)
+    const v = Math.max(sp, vMin);
     const vel = ballistic(from, P, null, v, g);
     // amortissement d (v ← v·e^(−d·t)) : même durée de vol T, on résout x(T) et y(T) exactement
     if (damp > 1e-3) { const vh = Math.hypot(vel.x, vel.z), T = x / Math.max(0.5, vh), e = 1 - Math.exp(-damp * T);

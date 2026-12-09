@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { buildHumanParts } from './art.js';
 import { OUTFIT_OPTIONS, PALETTES, DEFAULT_OUTFIT, randomOutfit, cleanOutfit, BOT_NAMES } from '../shared/game/outfit.js';
-import { MODES, ORDER, ALL_MODES, drawModes, DIFFICULTY, ZONES, PIGEON, activeZone, resolveSkipped } from '../shared/game/modes.js';
+import { MODES, ORDER, ALL_MODES, drawModes, fillModes, DIFFICULTY, ZONES, PIGEON, activeZone, resolveSkipped } from '../shared/game/modes.js';
 import { PK_OBST, PK_LIMIT, pkObstacle } from '../shared/game/modes2.js';
 import { CHAIRS } from '../shared/game/modes2.js';
 import { Series } from '../shared/game/series.js';
@@ -293,20 +293,29 @@ export class GameFlow {
   // ----- solo : nombre d'adversaires, difficulté -----
   // tirage de 3 épreuves parmi 7 (mélange équitable) ; refait à chaque ouverture de l'écran ou sur « Nouveau tirage »
   drawModes() { return drawModes(3); }
+  // menu déroulant natif (le plus pratique au téléphone) : « Au hasard » + les 7 épreuves
+  modeSelect(i, cur, cls = 'msel') { return `<select class="${cls}" data-slot="${i}" aria-label="Épreuve ${i + 1}">` + [['?', 'Au hasard'], ...ALL_MODES.map((m) => [m, MODES[m].name])].map(([v, n]) => `<option value="${v}"${v === cur ? ' selected' : ''}>${esc(n)}</option>`).join('') + '</select>'; }
   showSolo(keepDraw = false) {
     this.state = 'solo'; const p = this.prefs;
-    if (!keepDraw || !this.soloDraw) this.soloDraw = this.drawModes();
+    // épreuves choisies (case par case) ; les cases « au hasard » sont tirées parmi les autres
+    p.soloModes ||= ['?', '?', '?'];
+    if (!keepDraw || !this.soloDraw) this.soloDraw = fillModes(p.soloModes, 3);
     const D = this.soloDraw;
     // les 3 épreuves dans l'ordre où elles seront jouées : numéro + nom + une ligne, reliées par des flèches
     const card = (m, i) => hang(plank(`<span class="stepn">${i + 1}</span>` + hd(MODES[m].name.toUpperCase(), 20), { w: 270, h: 62, rot: [-0.6, 0.4, 0.7][i] }) + plank(t(MODES[m].card, '16px var(--ft)'), { w: 256, h: 50, rot: [0.5, -0.3, -0.5][i] }), { rope: 12, rw: 180, d: 0.1 + i * 0.05 });
     this.panel(`${hang(plank(hd('PARTIE SOLO', 44), { w: 440, h: 80, rot: 0.5 }) + plank(t('Une série de 3 épreuves, jouées dans cet ordre :', '19px var(--ft)'), { w: 500, h: 50, rot: -0.5 }), { long: true, rw: 280, style: 'margin-top:10px' })}
-      <div class="steps">${D.map((m, i) => (i ? '<span class="sarr"></span>' : '') + card(m, i)).join('')}</div>
+      <div class="steps">${D.map((m, i) => (i ? '<span class="sarr"></span>' : '') + `<div class="mslot">${card(m, i)}${this.modeSelect(i, p.soloModes[i], 'msel cover')}<span class="mtag">${p.soloModes[i] === '?' ? 'au hasard · toucher pour choisir' : 'choisie · toucher pour changer'}</span></div>`).join('')}</div>
       ${hang(plank(t('LANCER LA SÉRIE'), { a: 'go', w: 460, h: 96, rot: -0.4, cls: 'cta' }), { rope: 20, rw: 280, d: 0.2 })}
       ${hang(joined([hd('ADVERSAIRES', 23) + `<button class="tab pt" data-n="-1" style="font:28px var(--fh);margin-left:14px">-</button>${t(p.bots, '34px var(--fh)', 'gold')}<button class="tab pt" data-n="1" style="font:28px var(--fh)">+</button>`.replace(`>${p.bots}<`, ` id="nbv">${p.bots}<`),
         hd('DIFFICULTÉ', 23) + Object.entries(DIFFICULTY).map(([k, d]) => `<button class="tab pt ${p.difficulty === k ? 'on' : 'off'}" data-d="${k}" style="font:22px var(--ft)">${d.name}</button>`).join('')], 560, { h: 58 }), { rope: 16, rw: 360, d: 0.3 })}
       <div class="row" style="gap:10px">${hang(plank(t('RETOUR', '20px var(--fh)'), { a: 'back', w: 190, h: 54, rot: 0.7, cls: 'sec' }), { rope: 12, rw: 120, d: 0.4 })}${hang(plank(t('AUTRE TIRAGE', '20px var(--fh)'), { a: 'reroll', w: 230, h: 54, rot: -0.5, cls: 'sec' }), { rope: 12, rw: 140, d: 0.42 })}</div>`);
     this.ui.querySelectorAll('[data-n]').forEach((b) => b.onclick = () => { p.bots = Math.max(1, Math.min(7, p.bots + +b.dataset.n)); $('#nbv').textContent = p.bots; });
     this.ui.querySelectorAll('[data-d]').forEach((b) => b.onclick = () => { p.difficulty = b.dataset.d; this.ui.querySelectorAll('[data-d]').forEach((x) => { x.classList.toggle('on', x === b); x.classList.toggle('off', x !== b); }); });
+    this.ui.querySelectorAll('select[data-slot]').forEach((sel) => { sel.onclick = (e) => e.stopPropagation(); sel.onchange = () => { const i = +sel.dataset.slot; p.soloModes[i] = sel.value;
+      // (les cases au hasard gardent leur tirage, sauf si l'épreuve est maintenant prise ailleurs : on la retire)
+      const D = this.soloDraw.map((m, j) => (j === i ? sel.value : m)), keep = D.map((m, j) => (p.soloModes[j] === '?' && (j === i || D.some((x, k) => k !== j && x === m && (p.soloModes[k] !== '?' || k < j))) ? '?' : m));
+      this.soloDraw = fillModes(keep, 3);
+      savePrefs(p); this.showSolo(true); }; });
     this.bind({ back: () => this.showMenu(), reroll: () => this.showSolo(), go: () => { savePrefs(p); this.startSeries({ order: this.soloDraw }); } });
   }
   startSeries(same = null) {
@@ -632,11 +641,12 @@ export class GameFlow {
       <div class="row">${hang(plank(t('Copier le lien', '21px var(--ft)', 'on'), { a: 'copy', w: 300, h: 58, rot: 0.6 }), { rope: 14, rw: 190, d: 0.1 })}${hang(plank(t('MON COWBOY', '22px var(--fh)'), { a: 'custom', w: 260, h: 58, rot: -0.7 }), { rope: 14, rw: 160, d: 0.12 })}</div>
       ${hang(`<div class="wall" style="width:min(1180px,96vw)">${joined(Array(rows).fill({ html: '', h: (100 / rows) + '%' }), 1180)}<div class="over">${posters}</div></div>`, { rope: 16, rw: 700, d: 0.15 })}
       ${hang(joined([host ? hd('IA EN PLUS', 21) + `<button class="tab pt" data-n="-1" style="font:26px var(--fh);margin-left:8px">-</button>${t(nb, '30px var(--fh)', 'gold')}<button class="tab pt" data-n="1" style="font:26px var(--fh);margin-right:30px">+</button>` + Object.entries(DIFFICULTY).map(([k, d]) => `<button class="tab pt ${L.cfg.difficulty === k ? 'on' : 'off'}" data-d="${k}" style="font:21px var(--ft)">${d.name}</button>`).join('')
-        : t(`IA en plus : ${L.cfg.bots} · difficulté : ${DIFFICULTY[L.cfg.difficulty].name}`, '20px var(--ft)'), `<span id="nerr" class="pt" style="font:18px var(--ft);color:#ffb08a">${host ? (allReady ? 'Tout le monde est prêt !' : 'En attente que chacun soit prêt…') : ''}</span>`], 900, { h: 60 }), { rope: 16, rw: 600, d: 0.2 })}
+        : t(`IA en plus : ${L.cfg.bots} · difficulté : ${DIFFICULTY[L.cfg.difficulty].name}`, '20px var(--ft)'), (host ? hd('ÉPREUVES', 21) + [0, 1, 2].map((i) => this.modeSelect(i, L.cfg.modes?.[i] || '?')).join('') : t('Épreuves : ' + [0, 1, 2].map((i) => (MODES[L.cfg.modes?.[i]]?.name || 'au hasard')).join(' · '), '19px var(--ft)')), `<span id="nerr" class="pt" style="font:18px var(--ft);color:#ffb08a">${host ? (allReady ? 'Tout le monde est prêt !' : 'En attente que chacun soit prêt…') : ''}</span>`], 900, { h: 60 }), { rope: 16, rw: 600, d: 0.2 })}
       <div class="row">${host ? hang(plank(t(allReady ? 'LANCER LA SÉRIE' : 'EN ATTENTE…'), { a: 'start', w: 320, h: 72, rot: -0.6, disabled: !allReady }), { rope: 20, rw: 200, d: 0.25 }) : hang(plank(t(mine?.ready ? 'PAS PRÊT' : 'JE SUIS PRÊT !'), { a: 'ready', w: 320, h: 72, rot: -0.6 }), { rope: 20, rw: 200, d: 0.25 })}
         ${hang(plank(t('QUITTER'), { a: 'quit', w: 190, h: 68, rot: 0.7 }), { rope: 20, rw: 120, d: 0.3 })}</div>`, 'wide');
     if (host) { this.ui.querySelectorAll('[data-n]').forEach((b) => b.onclick = () => this.net.send({ t: 'cfg', cfg: { ...L.cfg, bots: Math.max(0, Math.min(8 - L.members.length, nb + +b.dataset.n)) } }));
-      this.ui.querySelectorAll('[data-d]').forEach((b) => b.onclick = () => this.net.send({ t: 'cfg', cfg: { ...L.cfg, difficulty: b.dataset.d } })); }
+      this.ui.querySelectorAll('[data-d]').forEach((b) => b.onclick = () => this.net.send({ t: 'cfg', cfg: { ...L.cfg, difficulty: b.dataset.d } }));
+      this.ui.querySelectorAll('select[data-slot]').forEach((sel) => sel.onchange = () => { const modes = [0, 1, 2].map((i) => L.cfg.modes?.[i] || '?'); modes[+sel.dataset.slot] = sel.value; this.net.send({ t: 'cfg', cfg: { ...L.cfg, modes } }); }); }
     this.bind({ copy: () => { navigator.clipboard?.writeText(link).then(() => this.toast('Lien copié : envoie-le à tes amis !'), () => this.toast(link)); },
       ready: () => this.net.send({ t: 'ready', ready: !mine?.ready }), start: () => { if (allReady) this.net.send({ t: 'start' }); }, quit: () => this.leaveOnline(),
       custom: () => this.showCustom(() => { this.net.send({ t: 'outfit', outfit: this.outfit }); this.state = 'lobby'; this.showLobby(); }) });

@@ -6,7 +6,7 @@
 // les invités (boucle locale), ce qui évite deux façons de dessiner.
 import { Sim } from '../sim/world.js';
 import { npcThink } from '../sim/bot.js';
-import { createRound, tickRound, modeBotThink, ARENA_OF, drawModes } from '../game/modes.js';
+import { createRound, tickRound, modeBotThink, ARENA_OF, drawModes, fillModes } from '../game/modes.js';
 import { Series } from '../game/series.js';
 import { randomOutfit, BOT_NAMES } from '../game/outfit.js';
 import { encodeSnapshot, humanMeta, roundSummary, SNAP_RATE } from './proto.js';
@@ -32,7 +32,7 @@ export class GameHost {
     const names = [...BOT_NAMES].sort(() => Math.random() - 0.5);
     const bots = Array.from({ length: Math.max(0, Math.min(MAX_PLAYERS - humans.length, this.cfg.bots)) }, (_, i) => ({ id: 'ia' + i, bot: true, outfit: randomOutfit(Math.random, names[i % names.length]) }));
     // trois épreuves tirées au hasard parmi les sept, comme en solo (le serveur peut les imposer : MODES=…)
-    this.series = new Series([...humans.map((m) => ({ id: m.id, outfit: m.outfit, bot: false })), ...bots], this.cfg.difficulty, this.modes?.length ? this.modes : drawModes(3));
+    this.series = new Series([...humans.map((m) => ({ id: m.id, outfit: m.outfit, bot: false })), ...bots], this.cfg.difficulty, this.modes?.length ? fillModes(this.modes, 3) : drawModes(3));
     this.phase('intro', 8);
   }
   phase(name, dur, extra = {}) { this.ph = name; this.phaseT = dur; this.out({ t: 'phase', phase: name, dur, series: this.seriesInfo(), ...extra }); }

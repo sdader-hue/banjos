@@ -259,3 +259,10 @@ node test/<fichier>.mjs   # tests ciblés (voir plus bas)
 - server.mjs = salon + relais : 'hostStart' à l'hôte au lancement ; 'relay' {to?, s} de l'hôte → invités ; binaire de l'hôte → invités ; 'input' d'un invité → hôte (cleanInput) ; 'resync' → hôte quand un joueur revient ; hôte parti en pleine série → retour au salon.
 - Mesures (test/hostrelay.mjs, 1 + 6 IA, saloon) : invité 20 instantanés/s, ~72 Ko/s ; serveur ≈ 2 % CPU.
 - Joute : le spectateur suit un jouteur (caméra derrière lui, on change à chaque charge) au lieu d'une vue fixe au milieu de la lice.
+
+## 9 décembre (soir) : composition des séries, chutes à pied, canyon, lancers
+- Composition choisie : `fillModes(sel)` (modes.js, cases '?' tirées parmi les épreuves libres). Solo : chaque carte d'épreuve cache un menu déroulant natif (Au hasard + 7 épreuves), mémorisé dans prefs.soloModes. En ligne : l'hôte choisit 3 cases dans le salon (`cfg.modes`, validé par le serveur, transmis dans hostStart ; MODES=… garde la priorité).
+- Chutes à pied sans coup : `CFG.calmAfterHit` 1.5 s — sans coup reçu (lastImpact J > 20) : basculement à fallTilt + calmTiltBonus (70°), accroupi trop bas × calmLowT 1.8 en durée et × calmLowK 0.8 en hauteur, perte de contrôle d'une bousculade × calmShoveK 0.35. Hauteur jugée depuis les pieds quand le bassin passe au-dessus d'une table / chaise. Marche de la scène sur toute la largeur (rebord de 40 cm où l'on se coinçait).
+  Mesure test/footfalls.mjs (joystick façon téléphone, 12 × 60 s) : chutes sans coup 19 → 4 ; npm test 36/36.
+- Canyon : raccourcis praticables (sol interpolé entre les vrais points d'entrée/sortie, pente max 0.26 m/m au lieu de 1.5) ; pont : garde-corps, poteaux et main courante sur le bord du tablier.
+- Lancers en ligne : visée par rayon Three.js (le monde de l'invité n'est jamais simulé, castRay Rapier ne voyait rien) ; cible hors de portée → lancer dans l'axe de la caméra au lieu d'une cloche à pleine vitesse.

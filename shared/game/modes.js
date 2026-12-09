@@ -37,6 +37,12 @@ export const ALL_MODES = ['dm', 'pigeon', 'koth', 'quilles', 'diligence', 'lasso
 export const NEW_MODES = ['quilles', 'diligence', 'lasso', 'joute'];
 // tirage au hasard de n épreuves (mélange équitable)
 export function drawModes(n = 3, rnd = Math.random) { const a = [...ALL_MODES]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a.slice(0, n); }
+// composition choisie (solo ou salon en ligne) : ['lasso', '?', 'joute'] -> les cases « au hasard » piochent parmi les épreuves pas encore prises
+export function fillModes(sel, n = 3, rnd = Math.random) {
+  const want = Array.from({ length: n }, (_, i) => (ALL_MODES.includes(sel?.[i]) ? sel[i] : null)), out = [];
+  for (const m of want) { if (m) { out.push(m); continue; } const free = ALL_MODES.filter((x) => !want.includes(x) && !out.includes(x)), pool = free.length ? free : ALL_MODES; out.push(pool[Math.floor(rnd() * pool.length)]); }
+  return out;
+}
 export const RANK_POINTS = [10, 7, 5, 4, 3, 2, 1, 1];
 export const DIFFICULTY = {
   facile: { name: 'Facile', aggro: 0.55, wait: 1.8, aim: 0.45, drink: 1.3 },

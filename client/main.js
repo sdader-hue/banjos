@@ -1090,12 +1090,23 @@ function thinkBots(dt) { for (const h of humans) if (h !== player) { if (round.b
 let seqOff = 0, jumpBufT = 0; const PIGEON_Z = 5.6;
 // point visé par le réticule (centre de l'écran) : rayon depuis la caméra, en ignorant son propre corps et l'objet tenu
 const _rd = new THREE.Vector3();
+const _rc = new THREE.Raycaster();
 function reticlePoint() {
   if (!sim?.world || !player) return null;
   camera.getWorldDirection(_rd); const o = camera.position, R = sim.R, own = new Set(player.list.map((q) => q.rb.handle));
   if (player.carry) own.add(player.carry.obj.rb.handle); for (const a of player.arms) if (a.hold) own.add(a.hold.obj.rb.handle);
+  // En ligne, la simulation locale ne calcule rien : le monde physique n'est jamais mis à jour pour les requêtes, le rayon ne
+  // touchait RIEN et le point visé partait à 40 m → l'objet s'envolait très vite, très haut, loin de la courbe affichée.
+  // On vise alors sur ce qui est dessiné (décor + objets), en ignorant tout ce qui est entre la caméra et son propre perso.
+  if (net.active) {
+    _rc.set(o, _rd); _rc.far = 40; const pc = player.parts.chest.rb.translation(), skip = Math.hypot(pc.x - o.x, pc.y - o.y, pc.z - o.z) + 0.45;
+    const hits = _rc.intersectObjects(scene.children, true);
+    const h = hits.find((x) => x.distance > skip && x.object.visible && !x.object.isSprite && !x.object.userData?.noAim && (x.object.material?.opacity ?? 1) > 0.3);
+    if (!h) return null; const t = h.distance; return { x: o.x + _rd.x * t, y: o.y + _rd.y * t, z: o.z + _rd.z * t };
+  }
   const hit = sim.world.castRay(new R.Ray({ x: o.x, y: o.y, z: o.z }, { x: _rd.x, y: _rd.y, z: _rd.z }), 40, true, undefined, undefined, undefined, undefined, (c) => { const b = c.parent(); return !b || !own.has(b.handle); });
-  const t = hit ? hit.timeOfImpact : 40; return { x: o.x + _rd.x * t, y: o.y + _rd.y * t, z: o.z + _rd.z * t };
+  if (!hit) return null;   // (rien sous le réticule, le ciel : on lance dans la direction de la caméra, pas vers un point à 40 m)
+  const t = hit.timeOfImpact; return { x: o.x + _rd.x * t, y: o.y + _rd.y * t, z: o.z + _rd.z * t };
 }
 function readInput(dt) {
   let mx = 0, mz = 0;

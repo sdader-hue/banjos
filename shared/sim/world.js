@@ -299,7 +299,7 @@ export class Sim {
     const scx = (SX0 + SX1) / 2, scz = (SZ0 + SZ1) / 2;
     this.addBody({ fixed: true, kind: 'scène', pos: { x: scx, y: 0, z: scz }, friction: 0.9, cols: [B(0, SH / 2, 0, (SX1 - SX0) / 2, SH / 2, (SZ1 - SZ0) / 2, 0x4a2a18), B(0, SH + 0.005, 0, (SX1 - SX0) / 2 - 0.05, 0.005, (SZ1 - SZ0) / 2 - 0.05, 0x7a1a1a)] });
     // marches devant et sur les côtés (on peut aussi tomber de la scène)
-    this.addBody({ fixed: true, pos: { x: -0.9, y: 0, z: SZ1 + 0.22 }, cols: [B(0, 0.1, 0, 0.55, 0.1, 0.22, 0x5a3420)] });
+    this.addBody({ fixed: true, pos: { x: scx, y: 0, z: SZ1 + 0.22 }, cols: [B(0, 0.1, 0, (SX1 - SX0) / 2, 0.1, 0.22, 0x5a3420)] });   // (marche sur toute la largeur : plus de rebord de 40 cm où l'on se coince)
     this.addBody({ fixed: true, pos: { x: SX0 - 0.22, y: 0, z: SZ1 - 0.7 }, cols: [B(0, 0.1, 0, 0.22, 0.1, 0.5, 0x5a3420)] });
     this.addBody({ fixed: true, pos: { x: SX1 + 0.22, y: 0, z: SZ1 - 0.7 }, cols: [B(0, 0.1, 0, 0.22, 0.1, 0.5, 0x5a3420)] });
     // piano droit : très lourd, sur petites roulettes (il glisse), on peut le traîner et le pousser
