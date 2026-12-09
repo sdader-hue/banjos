@@ -137,7 +137,8 @@ function jouteSubstep(round, sim, dt) {
       armL.override = { tw: pommel, g: 1.4 };
       const hp = sim.handPos(armL), d = M.vsub(pommel, hp), dl = M.vlen(d);
       r.gripGrace = Math.max(0, (r.gripGrace || 0) - dt); r.gripHP = Math.min(1, (r.gripHP ?? 1) + 0.1 * dt);
-      if (r.gripHP < 0.12 && r.gripGrace <= 0) r.gripFar = 1;   // (la main n'en peut plus : elle lâche) r.gripFar = dl > GRIP.lose ? (r.gripFar || 0) + dt : 0;
+      r.gripFar = dl > GRIP.lose ? (r.gripFar || 0) + dt : 0;
+      if (r.gripHP < 0.12 && r.gripGrace <= 0) r.gripFar = 1;   // (la main n'en peut plus : elle lâche)
       if (r.gripGrace <= 0 && r.gripFar > 0.12) { r.grip = false; r.gripT = 0; sim.events.push({ type: 'gripLost', who: h.index, t: sim.time }); }
       else { const hv = armL.hand.rb.linvel(), tv = T.linvel(), F = M.vclampLen(M.vsub(M.vscale(d, GRIP.k), M.vscale(M.vsub(hv, tv), GRIP.d)), GRIP.fmax * (0.25 + 0.75 * r.gripHP));
         armL.hand.rb.applyImpulseAtPoint(M.vscale(F, dt), hp, true); T.applyImpulseAtPoint(M.vscale(F, -dt), pommel, true); }
