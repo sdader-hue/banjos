@@ -1,0 +1,34 @@
+globalThis.NO_ROCKS = !!process.env.NR;
+// Diligence infernale : manche entre IA (1 conducteur + N cavaliers). Progression, vitesse, dégâts, chutes, fin.
+globalThis.DUMB_DRIVER = +(process.env.DUMB || 0);
+import R from '@dimforge/rapier3d-compat';
+import { Sim } from '../shared/sim/world.js';
+import { createRound, tickRound, modeBotThink, ARENA_OF } from '../shared/game/modes.js';
+import { randomOutfit } from '../shared/game/outfit.js';
+import { runGround, runX } from '../shared/sim/canyonrun.js';
+await R.init();
+const N = +(process.argv[2] || 4), seed0 = +(process.argv[3] || 3), T = +(process.argv[4] || 240);
+let s = seed0; const rng = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
+const players = Array.from({ length: N }, (_, i) => ({ id: 'ia' + i, bot: true, outfit: randomOutfit(rng, 'IA' + i) }));
+const t0 = Date.now(); const sim = new Sim(R, { arena: ARENA_OF.diligence }); console.log('canyon construit en', Date.now() - t0, 'ms');
+const round = createRound(sim, R, { mode: 'diligence', players, rng, mi: 0 });
+const W = round.dil.W, ev = {}, log = []; let vmax = 0, tick = 0;
+while (!round.over && round.t < T) {
+  for (const r of round.players) modeBotThink(r.h, sim, round, 1 / 60, rng);
+  sim.tick(1 / 60); tickRound(round, sim, 1 / 60, rng); tick++;
+  if (process.env.HTR) for (const r of round.players) if (r.horse) { const t = r.horse.body.rb.translation(), wp = W.chassis.rb.translation(); (r._hist ||= []).push(`${round.t.toFixed(2)} h=${(t.y - runGround(t.x, t.z)).toFixed(2)} air=${r.horse.airT.toFixed(2)} dW=${Math.hypot(t.x - wp.x, t.z - wp.z).toFixed(1)} v=${r.horse.speed.toFixed(1)} off=${(t.x - (40 * Math.sin(t.z / 45) * Math.min(1, t.z / 40))).toFixed(1)}`); if (r._hist.length > 100) r._hist.shift();
+    for (const e of sim.events) if (e.type === 'horseFall' && Math.hypot(e.pos.x - t.x, e.pos.z - t.z) < 1 && e.why !== 'collision') console.log('CHUTE', r.name, e.why, '\n' + r._hist.filter((_, i) => i % 8 === 0).slice(-12).join('\n')); }
+  const v = W.chassis.rb.linvel(); vmax = Math.max(vmax, Math.hypot(v.x, v.z));
+  for (const e of sim.events) { ev[e.type] = (ev[e.type] || 0) + 1; if (['wagonBreak', 'riderOut', 'eject', 'driverFall', 'driverKO', 'teamHorseDown', 'wagonCrash', 'horseCrash', 'horseFall'].includes(e.type)) log.push(`${e.type}${e.part ? '(' + e.part + ')' : ''}${e.why ? '[' + e.why + ']' : ''}${e.cause ? '(' + e.cause + ')' : ''}${e.v ? ' v' + e.v.toFixed(1) : ''}${e.pos && e.type !== 'wagonBreak' ? ' (' + e.pos.x.toFixed(1) + ',' + e.pos.z.toFixed(1) + ') axe ' + (40 * Math.sin(e.pos.z / 45)).toFixed(1) : ''}@${round.t.toFixed(0)}`); }
+  for (const e of sim.events) if (e.type === 'dilHit') (globalThis.HITS ||= []).push(e.kind + ':' + e.J.toFixed(0));
+  sim.events.length = 0;
+  if (process.env.TR && round.t > +process.env.TR && round.t < +process.env.TR + 2.5 && tick % 6 === 0) { const p = W.chassis.rb.translation(), q = W.chassis.rb.rotation(), rx = { x: 1 - 2 * (q.y * q.y + q.z * q.z), y: 2 * (q.x * q.y + q.w * q.z) }, gw = (w) => { const t = w.o.rb.translation(); return (t.y - w.r - runGround(t.x, t.z)).toFixed(2); };
+    console.log(round.t.toFixed(2), 'z', p.z.toFixed(1), 'x', p.x.toFixed(1), 'roll', rx.y.toFixed(2), 'roues', W.wheels.map(gw).join(' '), 'chevaux', W.horses.map((H) => { const t = H.body.rb.translation(); return (t.x - p.x).toFixed(1) + '/' + H.speed.toFixed(1) + (H.fallen ? 'T' : ''); }).join(' '), 'steer', (round.dil.driver.h.input.cart?.steer ?? 0).toFixed(2), 'contacts', (() => { const k = new Set(); for (const c of W.chassis.colliders) sim.world.contactPairsWith(c, (o) => { const b = o.parent(); const pr = sim.props.find((x) => x.rb.handle === b?.handle) || sim.statics.find((x) => x.rb?.handle === b?.handle); if (pr && pr.kind !== 'terrain') k.add(pr.kind); }); return [...k].join(','); })()); }
+  { const q = W.chassis.rb.rotation(), upY = 1 - 2 * (q.x * q.x + q.z * q.z); if (upY < 0.75 && !W._tilt) { W._tilt = 1; const p = W.chassis.rb.translation(); log.push(`BASCULE t=${round.t.toFixed(1)} (${p.x.toFixed(1)},${p.z.toFixed(1)}) écart ${(p.x - (40 * Math.sin(p.z / 45) * Math.min(1, p.z / 40))).toFixed(1)} v ${Math.hypot(v.x, v.z).toFixed(1)} roues ${W.wheels.map((w) => w.off ? 'X' : Math.round(w.hp)).join('/')} chevaux ${W.horses.map((H) => H.fallen ? 'T' : 'ok').join('/')}`); } if (upY > 0.9) W._tilt = 0; }
+  if (process.env.DRV && tick % 120 === 0) { const d = round.dil.driver.h, b = W.bench.rb.translation(), t = d.parts.trunk.rb.translation(), q = W.chassis.rb.rotation(); console.log('DRV', round.t.toFixed(0), d.state, d.seat ? 'assis' : 'non', 'dist', Math.hypot(b.x - t.x, b.z - t.z).toFixed(1), 'hp', d.hp.toFixed(0), 'v', Math.hypot(W.chassis.rb.linvel().x, W.chassis.rb.linvel().z).toFixed(1), 'up', (1 - 2 * (q.x * q.x + q.z * q.z)).toFixed(2), 'backT', (round.dil.driver.backT || 0).toFixed(1)); }
+  if (process.env.HV && tick % 60 === 0 && round.t > +process.env.HV && round.t < +process.env.HV + 20) { const p = W.chassis.rb.translation(); console.log('HV', round.t.toFixed(0), 'w', p.x.toFixed(1), p.z.toFixed(1), 'cx', runX(p.z).toFixed(1), W.horses.map((H) => { const q = H.body.rb.translation(); return `[${q.x.toFixed(1)},${q.z.toFixed(1)} v${H.speed.toFixed(1)} ${H.fallen ? 'T' : ''}${H.neutral ? 'N' : ''} thr${H.input.throttle}]`; }).join(' '), 'cav', round.players.filter((r) => r.horse).map((r) => { const q = r.horse.body.rb.translation(); return `${(q.x - p.x).toFixed(1)},${(q.z - p.z).toFixed(1)}${r.out ? 'X' : ''}`; }).join(' ')); }
+  if (process.env.PK && tick % 6 === 0) { globalThis.PKS ||= {}; for (const r of round.players) if (r.team === 'cavalier' && !r.out && r.h.seat) { const S = (PKS[r.h.index] ||= { n: 0, near: 0, prepa: 0, frappe: 0, close6: 0 }); S.n++; const ch = W.chassis.rb.translation(), q = r.horse.body.rb.translation(), dd = Math.hypot(ch.x - q.x, ch.z - q.z); if (dd < 6) S.close6++; if (dd < 3.5) S.near++; if (r.pk.ph === 'prepa') S.prepa++; if (r.pk.ph === 'frappe') S.frappe++; } }
+  if (tick % 600 === 0) { const p = W.chassis.rb.translation(), up = W.horses.map((H) => H.fallen ? 'tombé' : H.speed.toFixed(1)); console.log(`t=${round.t.toFixed(0)} z=${p.z.toFixed(0)} y=${p.y.toFixed(1)} écart axe ${(p.x - (40 * Math.sin(p.z / 45) * Math.min(1, p.z / 40))).toFixed(1)} v=${Math.hypot(v.x, v.z).toFixed(1)} chevaux ${up} roues ${W.wheels.filter((w) => !w.off).length} planches perdues ${W.lost.planks} conducteur ${round.dil.driver.h.seat ? 'assis' : round.dil.driver.h.state}`); }
+}
+console.log('fin', round.t.toFixed(0), 's ·', round.dil.msg, '· v max', vmax.toFixed(1), '· calcul', ((Date.now() - t0) / 1000).toFixed(0), 's');
+console.log(JSON.stringify(ev)); if (process.env.PK) console.log('PKS', JSON.stringify(globalThis.PKS)); console.log('HITS', (globalThis.HITS || []).join(' ')); console.log(log.slice(0, 40).join(' '));

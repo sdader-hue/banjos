@@ -1,0 +1,14 @@
+globalThis.FLAT_BOWL = 1;
+import R from '@dimforge/rapier3d-compat';
+const { Sim } = await import('../shared/sim/world.js');
+await R.init();
+const sim = new Sim(R, { arena: 'bowling' });
+const terr = sim.statics.find((s) => s.kind === 'terrain');
+console.log('terrain body', terr.rb.handle, 'light has', sim.lightBodies.has(terr.rb.handle), [...sim.lightBodies]);
+const h = sim.addHuman({ position: { x: 0, y: 0.02, z: 2 }, heading: 0, color: 0x884422, seed: 7 });
+const foot = h.parts.footL || h.list.find((p) => /^foot/.test(p.name));
+console.log(foot.name, foot.colliders.map((c) => [c.shape.type, c.collisionGroups().toString(16), c.solverGroups?.().toString(16)]), 'terrain groups', terr.collider.collisionGroups().toString(16));
+const orig = sim.hooks.filterContactPair; let calls = 0, terrCalls = 0; sim.hooks.filterContactPair = (c1, c2, b1, b2) => { calls++; if (b1 === terr.rb.handle || b2 === terr.rb.handle) terrCalls++; return orig(c1, c2, b1, b2); };
+for (let i = 0; i < 60; i++) sim.tick(1 / 60);
+console.log('appels hook', calls, 'avec terrain', terrCalls);
+let pairs = 0; sim.world.contactPairsWith(foot.colliders[0], (c2) => { pairs++; console.log('contact avec', c2.handle, c2.parent()?.handle); }); console.log('paires', pairs);

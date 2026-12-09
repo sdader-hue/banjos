@@ -1,0 +1,13 @@
+import R from '@dimforge/rapier3d-compat';
+import { Sim } from '../shared/sim/world.js';
+import * as M from '../shared/sim/math.js';
+import { populateSaloon } from '../shared/sim/bot.js';
+await R.init();
+const tilt = (h, pn) => (Math.acos(M.qrot(h.parts[pn].rb.rotation(), { x: 0, y: 1, z: 0 }).y) * 57.3).toFixed(0);
+const sim = new Sim(R); populateSaloon(sim, R, Math.random, { spectators: 0, seated: 3, fighters: 0 });
+const mus = sim.humans.filter((x) => x.isMusician), cl = sim.humans.filter((x) => x.role === 'seated');
+for (let i = 0; i < 120; i++) sim.tick();
+console.log('assis', [...mus, ...cl].map((h) => h.role + ' ' + tilt(h, 'chest')).join(' | '));
+for (const h of [...mus, ...cl].slice(0, +(process.env.N || 5))) h.standUp();
+for (let i = 0; i < 400; i++) sim.tick();
+console.log('levés', [...mus, ...cl].map((h) => h.role + ' ' + h.state + ' buste ' + tilt(h, 'chest') + ' bassin ' + tilt(h, 'trunk')).join(' | '));

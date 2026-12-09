@@ -1,0 +1,7 @@
+# Render : déploiement en un clic (New → Blueprint, puis choisir le dépôt GitHub du jeu)
+services:
+  - type: web
+    name: banjos
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
