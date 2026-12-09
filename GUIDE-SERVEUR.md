@@ -67,7 +67,11 @@ Un petit serveur à 1 cœur accueille confortablement une partie à la fois. L'a
 
 Le mode solo (série contre les IA), la personnalisation et la bagarre libre fonctionnent sans serveur, directement dans la page.
 
-Avec les épreuves à cheval (grandes cartes, chevaux, diligence), mesuré à 8 participants : environ 10 ms de calcul par image (60 % d'un cœur) et 70 à 90 Ko/s par joueur.
+**La partie tourne chez l'hôte** (celui qui crée la partie), dans son navigateur, comme une partie solo. Le serveur ne fait que le salon d'attente et le relais des messages : environ 2 % d'un processeur, donc l'offre gratuite de Render suffit largement. Chaque invité reçoit 70 à 90 Ko/s ; l'hôte envoie autant (une seule fois, le serveur redistribue).
+
+- L'hôte doit garder le jeu au premier plan (s'il change d'appli ou verrouille son téléphone, la partie se fige pour tout le monde).
+- Si l'hôte quitte, la série s'arrête et tout le monde revient au salon (un autre joueur devient hôte).
+- Le meilleur hôte : le téléphone ou l'ordinateur le plus puissant, en Wi-Fi.
 
 ## Imposer les épreuves (tests, soirées à thème)
 

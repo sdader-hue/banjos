@@ -598,16 +598,21 @@ export class GameFlow {
     this.net = new NetClient(url, {
       error: (e) => { const el = $('#nerr'); if (el) el.textContent = e; else this.toast(e); },
       welcome: (m) => { history.replaceState(null, '', location.pathname + '?room=' + m.code); },
-      lobby: (m) => { G.lobby = m; if (m.state === 'lobby' && ['online', 'lobby'].includes(G.state)) G.showLobby(); },
+      lobby: (m) => { G.lobby = m; G.net?.local?.setMembers(m.members); if (m.state === 'lobby') G.stopHosting(); if (m.state === 'lobby' && ['online', 'lobby'].includes(G.state)) G.showLobby(); },
+      // je suis l'hôte : la série tourne dans mon navigateur
+      hostStart: (m) => { G.stopHosting(); G.net.local = api.hostStart(m, G.net); },
+      input: (m) => G.net?.local?.setInput(m.from, m.i),
+      resync: (m) => G.net?.local?.resync(m.id),
       phase: (m) => G.netPhase(m),
       round: (m) => { G.series = netSeries(m.series) || G.series; G.round = api.netRound(m, G.net.you.id); G.state = 'play'; G.hide(); G.buildZones(); G.hud.style.display = 'block'; },
       state: (m) => api.netState(m, G.round), snap: (b) => api.netSnap(b),
       reconnecting: (n) => this.toast(`Connexion perdue… nouvelle tentative (${n})`),
-      close: () => { this.toast('Déconnecté du serveur.'); this.net = null; this.showMenu(); },
+      close: () => { this.stopHosting(); this.toast('Déconnecté du serveur.'); this.net = null; this.showMenu(); },
     });
     if (code) this.net.join(code, this.outfit); else this.net.create(this.outfit);
   }
-  leaveOnline() { this.net?.close(); this.net = null; this.lobby = null; history.replaceState(null, '', location.pathname); this.api.netLeave?.(); this.showMenu(); }
+  stopHosting() { if (this.net?.local) { this.net.local.stop(); this.net.local = null; } }
+  leaveOnline() { this.stopHosting(); this.net?.close(); this.net = null; this.lobby = null; history.replaceState(null, '', location.pathname); this.api.netLeave?.(); this.showMenu(); }
   toast(t) { let el = $('#toast'); if (!el) { el = document.createElement('div'); el.id = 'toast'; el.className = 'kM1'; document.body.appendChild(el); } el.textContent = t; el.style.opacity = 1; clearTimeout(this.toastT); this.toastT = setTimeout(() => { el.style.opacity = 0; }, 3500); }
   // salle d'attente : joueurs (et leurs tenues), prêts ou pas, réglages de l'hôte, lien d'invitation
   // salle d'attente : une affiche WANTED par joueur sur un mur de planches, réglages de l'hôte, lien d'invitation

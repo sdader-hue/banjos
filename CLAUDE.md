@@ -27,7 +27,7 @@ node test/<fichier>.mjs   # tests ciblés (voir plus bas)
   - `modes2.js` : Chaise musicale (`chairs`), Quilles humaines (`quilles`), Équilibre (`parkour`), Train de la mine (`mine`)
   - `series.js` : séries de 3 manches, primes WANTED (formules par mode)
 - `client/` — `main.js` (rendu, caméra, commandes, réglages), `game.js` (menus, HUD, déroulé), `touch.js` (mobile), `net.js`, `audio.js`, `fx.js`, `models/` (modèles .glb)
-- `server/server.mjs` — serveur de salles (la simulation tourne côté serveur, instantanés aux clients)
+- `server/server.mjs` — salon d'attente + relais (la partie tourne dans le navigateur de l'hôte : `shared/net/gamehost.js`)
 - `tools/` — `export-mine-glb.mjs` (terrain de la mine en .glb), `wagonnet/` (wagonnet : .blend + scripts Blender)
 - `test/` — tests et outils de mesure (Node, sans navigateur)
 
@@ -55,7 +55,7 @@ node test/<fichier>.mjs   # tests ciblés (voir plus bas)
 - `test/stability.mjs` (escaliers, petits objets, foule), `test/slope.mjs all 90` (pentes des Quilles), `test/kick.mjs`, `test/throwprev.mjs` (courbe de lancer)
 - `test/quillesround.mjs` (manche de Quilles), `test/pkdbg.mjs <n> <graine>` (Équilibre), `test/grabrate.mjs`, `test/jumpgap.mjs`
 - `test/minerace.mjs <graine>` (course de 8 IA), `test/minetune.mjs` (réglages du wagonnet, `P=clé=valeur`), `test/minejump.mjs`, `test/mineslaproll.mjs`
-- `test/quickres.mjs` (résultats immédiats), `test/netbot.mjs` (avec `npm start` lancé)
+- `test/quickres.mjs` (résultats immédiats), `test/hostrelay.mjs [ia] [s]` (hôte Node + invité via le relais, avec `npm start` lancé)
 
 ## État (4 décembre 2026)
 
@@ -252,3 +252,10 @@ node test/<fichier>.mjs   # tests ciblés (voir plus bas)
   - client : seat affiché depuis netSeated (h.seat = { net: true }, neutralisé si la simulation recalcule) ; HUD : myRec() par identifiant réseau (avant : le bandeau d'un invité montrait l'hôte) ; poussière calculée sur les positions.
   - Diligence : dégâts des cavaliers × √(3 / nb cavaliers) (7 cavaliers contre 1 cocher : fin vers 50 s).
 - Testé : serveur local + 2 téléphones simulés (shots/online.py) sur Diligence, Lasso, Joute (5–6 participants), Quilles, Dernier debout. 8 participants dans le canyon : ≈ 10 ms/image serveur, 70–90 Ko/s par joueur. render.yaml fourni (Render, Docker, offre gratuite).
+
+## En ligne : la partie tourne chez l'hôte (9 décembre)
+- Constat sur Render gratuit (0,1 processeur) : une partie demande ≈ 11 ms de calcul par image de 16,7 ms → jeu ~7× trop lent (« 1 image/s »), salles abandonnées qui continuaient avec des IA et saturaient tout, redémarrage du serveur (gel du lasso). Le solo, lui, tourne bien sur téléphone.
+- `shared/net/gamehost.js` (GameHost) : l'ancienne logique de salle du serveur (série, manches, IA de remplacement, instantanés), exécutée dans le navigateur de l'hôte (main.js `hostStart`, boucle 60 images/s). L'hôte s'affiche lui-même par le chemin « en ligne » (boucle locale : mêmes messages que les invités). NetClient.send : chez l'hôte, input / next / again / lobby vont directement à GameHost.
+- server.mjs = salon + relais : 'hostStart' à l'hôte au lancement ; 'relay' {to?, s} de l'hôte → invités ; binaire de l'hôte → invités ; 'input' d'un invité → hôte (cleanInput) ; 'resync' → hôte quand un joueur revient ; hôte parti en pleine série → retour au salon.
+- Mesures (test/hostrelay.mjs, 1 + 6 IA, saloon) : invité 20 instantanés/s, ~72 Ko/s ; serveur ≈ 2 % CPU.
+- Joute : le spectateur suit un jouteur (caméra derrière lui, on change à chaque charge) au lieu d'une vue fixe au milieu de la lice.

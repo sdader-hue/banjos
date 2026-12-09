@@ -18,6 +18,7 @@ import { killcamsOn } from './prefs.js';
 import { GameFlow, loadOutfit } from './game.js';
 import { applySnapshot, applyHumanMeta, SNAP_RATE, INPUT_RATE } from '../shared/net/proto.js';
 import { modeNetIn, applyColsState } from '../shared/net/modenet.js';
+import { GameHost, TICK as TICK_HOST } from '../shared/net/gamehost.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import cartGlb from './models/wagonnet-mine.glb';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -87,6 +88,26 @@ let G = null;      // déroulé du jeu (menus, série)
 // en ligne : la simulation locale ne calcule rien, elle reçoit les poses du serveur (autorité serveur)
 const net = { active: false, byNid: new Map(), lastSnap: 0, inT: 0 };
 const seeded = (s) => () => ((s = (s * 16807) % 2147483647) / 2147483647);
+// ---- partie en ligne dont je suis l'hôte : elle tourne ici, les invités reçoivent ce que je calcule ----
+function hostStart(m, netc) {
+  const me = netc.you.id;
+  const deliver = (s) => { try { const msg = JSON.parse(s); netc.h[msg.t]?.(msg); } catch (e) { console.error(e); } };
+  const gh = new GameHost({ R, hostId: me, members: m.members, cfg: m.cfg, modes: m.modes,
+    out: (msg, to) => {
+      if (msg instanceof ArrayBuffer) { netc.sendRaw(msg); netc.h.snap?.(msg); return; }
+      const s = JSON.stringify(msg);
+      if (!to || to === me) deliver(s);                       // moi aussi, je m'affiche par le chemin « en ligne »
+      if (to !== me) netc.sendRaw(JSON.stringify({ t: 'relay', to: to || undefined, s }));
+    },
+    ctl: (msg) => netc.sendRaw(JSON.stringify(msg)) });
+  // 60 images/s, rattrapage limité (si le téléphone de l'hôte rame, la partie ralentit pour tout le monde, comme en solo)
+  let last = performance.now(), acc = 0;
+  gh.timer = setInterval(() => { const now = performance.now(); acc += Math.min(0.2, (now - last) / 1000); last = now; let n = 0;
+    while (acc >= TICK_HOST && n < 4) { acc -= TICK_HOST; n++; try { gh.tick(); } catch (e) { console.error('partie hôte', e); gh.cmd('lobby'); } } }, 4);
+  const stop0 = gh.stop.bind(gh); gh.stop = () => { clearInterval(gh.timer); stop0(); };
+  gh.startSeries();
+  return gh;
+}
 function netRound(m, you) {
   sim = new Sim(R, { arena: ARENA_OF[m.spec.mode] });
   round = createRound(sim, R, { ...m.spec, rng: seeded(m.seed || 1) }); round.net = true;
@@ -1519,8 +1540,12 @@ function frame(now) {
   if (dilDrive) { const sp = Math.hypot(myCart.rb.linvel().x, myCart.rb.linvel().z); pt = { x: pt.x, y: pt.y + 0.9, z: pt.z }; dilCamExtra += (Math.min(2.5, sp * 0.18) - dilCamExtra) * Math.min(1, realDt * 1.5); }
   // Joute en tournoi : ceux qui attendent leur tour regardent le duel en cours (caméra au-dessus de la lice)
   const jSpect = round?.mode === 'joute' && G?.state === 'play' && !killcam && myRec?.spectator && round.duel?.length === 2;
-  if (jSpect) { const a = round.duel[0].h.parts.chest.rb.translation(), b = round.duel[1].h.parts.chest.rb.translation(); pt = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 + 0.6, z: (a.z + b.z) / 2 };
-    if (performance.now() - (lastLookT || 0) > 900) { let d = Math.PI / 2 + 0.35 - camYaw; d = Math.atan2(Math.sin(d), Math.cos(d)); camYaw += d * Math.min(1, realDt * 1.2); camPitch += (0.32 - camPitch) * Math.min(1, realDt * 1.5); } }
+  // (spectateur : caméra « télé » derrière l'un des deux jouteurs, on change de jouteur à chaque charge ; avant : vue fixe au
+  //  milieu de la lice, où il ne se passe rien pendant la préparation → « la vue reste bloquée au centre »)
+  if (jSpect) { const J = round.duel[(round.joute?.n || 0) % 2], H = J.horse || round.horses?.[(round.joute?.n || 0) % 2], c = J.h.parts.chest.rb.translation();
+    pt = { x: c.x, y: c.y + 0.5, z: c.z };
+    const f = H ? MM.qrot(H.body.rb.rotation(), { x: 0, y: 0, z: 1 }) : { x: Math.sign(-c.x) || 1, y: 0, z: 0 };
+    if (performance.now() - (lastLookT || 0) > 900) { let d = Math.atan2(-f.x, -f.z) + 0.25 - camYaw; d = Math.atan2(Math.sin(d), Math.cos(d)); camYaw += d * Math.min(1, realDt * 2.5); camPitch += (0.22 - camPitch) * Math.min(1, realDt * 1.5); } }
   if (dilSpect && round.dil) { const cp = round.dil.W.chassis.rb.translation(); pt = { x: cp.x, y: cp.y + 1.2, z: cp.z };
     if (performance.now() - (lastLookT || 0) > 900) { const f = MM.qrot(round.dil.W.chassis.rb.rotation(), { x: 0, y: 0, z: 1 }); let d = Math.atan2(-f.x, -f.z) + 0.5 - camYaw; d = Math.atan2(Math.sin(d), Math.cos(d)); camYaw += d * Math.min(1, realDt * 1.2); camPitch += (0.35 - camPitch) * Math.min(1, realDt * 1.5); } }
   // Lasso, à pied : caméra plus haute et plus à plat qu'à cheval, pour voir loin (les cavaliers qui chargent, l'enclos)
@@ -1544,7 +1569,7 @@ function frame(now) {
   // la caméra ne traverse pas le plancher du balcon, l'escalier ni les murs : elle se rapproche
   const cdir = { x: Math.sin(camYaw) * Math.cos(camPitch), y: Math.sin(camPitch), z: Math.cos(camYaw) * Math.cos(camPitch) };
   camRay.origin = { x: camTarget.x, y: camTarget.y, z: camTarget.z }; camRay.dir = cdir;
-  const camD = jSpect ? Math.max(camDist, 10 + Math.min(8, Math.hypot(round.duel[0].h.parts.chest.rb.translation().x - round.duel[1].h.parts.chest.rb.translation().x) * 0.25)) : dilDrive ? Math.max(camDist, 7.6) + dilCamExtra : dilSpect ? Math.max(camDist, 9) : pkH ? Math.max(camDist, 5.8) : myCart ? Math.max(camDist, 6.2) : footLasso ? Math.max(camDist, 4.4) : qRun ? Math.max(camDist, 4.2) : camDist;
+  const camD = jSpect ? Math.max(camDist, 7) : dilDrive ? Math.max(camDist, 7.6) + dilCamExtra : dilSpect ? Math.max(camDist, 9) : pkH ? Math.max(camDist, 5.8) : myCart ? Math.max(camDist, 6.2) : footLasso ? Math.max(camDist, 4.4) : qRun ? Math.max(camDist, 4.2) : camDist;
   const ch = sim.world.castRay(camRay, camD + 0.2, true, undefined, groups(GROUP.STATIC, GROUP.STATIC), undefined, undefined, (c) => { const b = c.parent(); return !!b && b.isFixed() && !sim.railBodies?.has(b.handle); });
   const dEff = ch ? Math.max(0.4, ch.timeOfImpact - 0.2) : camD;
   camDistS += (dEff - camDistS) * Math.min(1, realDt * (dEff < camDistS ? 25 : 4));
@@ -1757,7 +1782,7 @@ function directorCam(dt) {
 }
 // déroulé du jeu : menu, personnalisation, série solo, scores
 G = new GameFlow({
-  scene, startRound, netRound, netState, netSnap, sim: () => sim, focus: () => { if (!isTouch && opts.mouseCapture && !lockFailed) try { captureMouse(); } catch (_) {} },
+  scene, startRound, netRound, netState, netSnap, hostStart, sim: () => sim, focus: () => { if (!isTouch && opts.mouseCapture && !lockFailed) try { captureMouse(); } catch (_) {} },
   netLeaveRound: () => { net.active = false; round = null; },
   // le joueur éliminé passe aux résultats : la manche file en arrière-plan (figurants au repos, bagarre qui s'emballe)
   fastResolve: (on) => { if (!round || !sim) return; round.rush = !!on && round.mode === 'dm'; if (on) sim.ffActive = (h) => { const r = round.byIdx.get(h.index); return !!r && !r.h.ko && !(round.alive && !round.alive.has(r.pid)) && !(r.cart && (r.cart.out || r.cart.fin !== null)); }; else sim.stopFF?.(); },
