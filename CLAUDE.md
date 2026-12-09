@@ -35,7 +35,7 @@ node test/<fichier>.mjs   # tests ciblés (voir plus bas)
 
 - Tout le texte du jeu, les commentaires et les rapports sont **en français**.
 - Repère : Y vers le haut ; dans l'arène de la mine, le wagonnet a l'avant en +Z et la gauche en +X.
-- Le solo tire 3 mini-jeux au hasard ; en ligne, l'ordre reste `dm`, `koth`, `pigeon`.
+- Solo et en ligne : 3 épreuves tirées au hasard parmi 7 (voir « Version web finale » en bas) ; `MODES=…` côté serveur pour imposer.
 - On mesure avant / après chaque changement de physique (chutes, réussites, temps) et on donne les chiffres.
 
 ## Wagonnet (Train de la mine)
@@ -59,7 +59,7 @@ node test/<fichier>.mjs   # tests ciblés (voir plus bas)
 
 ## État (4 décembre 2026)
 
-- Sept mini-jeux jouables en solo ; Chaise musicale, Quilles, Équilibre et Train de la mine sont **solo seulement** (pas encore en ligne).
+- (Historique) Au 4 décembre, plusieurs mini-jeux étaient solo seulement ; depuis la « Version web finale », les 7 épreuves du tirage marchent en ligne.
 - Échecs connus de `npm test` : « grosse poussée » et « baffe chargée » font un peu moins tomber depuis le renfort des jambes ; « s'arrête vite » s'arrête un peu sec (2 cm).
 - Quilles : la première quille qui touche le lanceur gagne, la manche s'arrête aussitôt (`round.instantEnd`).
 - Sélection d'objets (`pickObject` dans world.js) : verre plein en priorité près du comptoir (`nearCounter`), gros mobilier en priorité ailleurs.
