@@ -18,7 +18,6 @@ import { killcamsOn } from './prefs.js';
 import { GameFlow, loadOutfit } from './game.js';
 import { applySnapshot, applyHumanMeta, SNAP_RATE, INPUT_RATE } from '../shared/net/proto.js';
 import { modeNetIn, applyColsState } from '../shared/net/modenet.js';
-import { GameHost, TICK as TICK_HOST } from '../shared/net/gamehost.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import cartGlb from './models/wagonnet-mine.glb';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -88,26 +87,6 @@ let G = null;      // déroulé du jeu (menus, série)
 // en ligne : la simulation locale ne calcule rien, elle reçoit les poses du serveur (autorité serveur)
 const net = { active: false, byNid: new Map(), lastSnap: 0, inT: 0 };
 const seeded = (s) => () => ((s = (s * 16807) % 2147483647) / 2147483647);
-// ---- partie en ligne dont je suis l'hôte : elle tourne ici, les invités reçoivent ce que je calcule ----
-function hostStart(m, netc) {
-  const me = netc.you.id;
-  const deliver = (s) => { try { const msg = JSON.parse(s); netc.h[msg.t]?.(msg); } catch (e) { console.error(e); } };
-  const gh = new GameHost({ R, hostId: me, members: m.members, cfg: m.cfg, modes: m.modes,
-    out: (msg, to) => {
-      if (msg instanceof ArrayBuffer) { netc.sendRaw(msg); netc.h.snap?.(msg); return; }
-      const s = JSON.stringify(msg);
-      if (!to || to === me) deliver(s);                       // moi aussi, je m'affiche par le chemin « en ligne »
-      if (to !== me) netc.sendRaw(JSON.stringify({ t: 'relay', to: to || undefined, s }));
-    },
-    ctl: (msg) => netc.sendRaw(JSON.stringify(msg)) });
-  // 60 images/s, rattrapage limité (si le téléphone de l'hôte rame, la partie ralentit pour tout le monde, comme en solo)
-  let last = performance.now(), acc = 0;
-  gh.timer = setInterval(() => { const now = performance.now(); acc += Math.min(0.2, (now - last) / 1000); last = now; let n = 0;
-    while (acc >= TICK_HOST && n < 4) { acc -= TICK_HOST; n++; try { gh.tick(); } catch (e) { console.error('partie hôte', e); gh.cmd('lobby'); } } }, 4);
-  const stop0 = gh.stop.bind(gh); gh.stop = () => { clearInterval(gh.timer); stop0(); };
-  gh.startSeries();
-  return gh;
-}
 function netRound(m, you) {
   sim = new Sim(R, { arena: ARENA_OF[m.spec.mode] });
   round = createRound(sim, R, { ...m.spec, rng: seeded(m.seed || 1) }); round.net = true;
@@ -769,14 +748,15 @@ function updateRopes() {
       seg(prev, p, taut > 0.5 ? ropeTautMat : ropeMat); prev = p; } };
   // anneau de corde (rayon rx × rz), centre c, orienté par le quaternion q (plan de l'anneau = plan XY local), avec son nœud coulant
   const loop = (c, q, rx, rz, honda = true) => { let o = loopPool[kl]; if (!o) { o = new THREE.Group(); const t = new THREE.Mesh(torusFor(0.4), ropeMat), hn = new THREE.Mesh(hondaGeo, ropeMat); t.castShadow = true; o.add(t, hn); o.userData = { t, hn }; scene.add(o); loopPool.push(o); } kl++;
-    o.visible = true; o.position.set(c.x, c.y, c.z); o.quaternion.copy(q); o.userData.t.geometry = torusFor(rx); o.userData.t.scale.set(1, rz / rx, 1);   // (épaisseur de corde constante, quelle que soit la taille de la boucle) o.userData.hn.visible = honda; o.userData.hn.position.set(rx, 0, 0);
+    o.visible = true; o.position.set(c.x, c.y, c.z); o.quaternion.copy(q); o.userData.t.geometry = torusFor(rx); o.userData.t.scale.set(1, rz / rx, 1); o.userData.hn.visible = honda; o.userData.hn.position.set(rx, 0, 0);   // (épaisseur de corde constante, quelle que soit la taille de la boucle)
     _lv.set(rx, 0, 0).applyQuaternion(q); return { x: c.x + _lv.x, y: c.y + _lv.y, z: c.z + _lv.z }; };   // (renvoie le point du nœud : la corde part de là)
   const L = round?.mode === 'lasso' ? round.lasso : null;
   if (L) {
     // prises : nœud serré autour du buste, corde corne de selle → nœud, mou selon la longueur libre, vibration selon la tension
     for (const c of L.caps) { const a = ropeFrom(c.by, sim), ch = c.v.h.parts.chest.rb, b0 = ch.translation(), cq = ch.rotation();
       _lq.set(cq.x, cq.y, cq.z, cq.w).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2));
-      const tight = 1 - M_clamp01((c.t ?? 1) / 0.35), kn = loop(b0, _lq, 0.2 + 0.4 * tight, 0.15 + 0.4 * tight), d =   // (à la capture : la boucle se resserre sur le buste) Math.hypot(a.x - kn.x, a.y - kn.y, a.z - kn.z), slack = Math.max(0, c.L - d);
+      // (à la capture : la boucle se resserre sur le buste)
+      const tight = 1 - M_clamp01((c.t ?? 1) / 0.35), kn = loop(b0, _lq, 0.2 + 0.4 * tight, 0.15 + 0.4 * tight), d = Math.hypot(a.x - kn.x, a.y - kn.y, a.z - kn.z), slack = Math.max(0, c.L - d);
       rope(a, kn, Math.min(1.6, slack * 0.45), M_clamp01(((c.F || 0) - 300) / 1100)); }
     // boucle en vol : grande ouverte face à sa course (un peu couchée), la corde se déroule depuis la main avec du mou
     for (const lp of L.loops) { if (lp.o.removed) continue; if (lp.o.view) lp.o.view.visible = false;
@@ -884,13 +864,18 @@ const mouseBtn = { l: false, r: false };
 const canvas = renderer.domElement;
 const locked = () => document.pointerLockElement === canvas;
 let lockFailed = false, mouseIn = { x: 0.5, y: 0.5, inside: false };
-document.addEventListener('pointerlockerror', () => { lockFailed = true; updateLockHint(); });
+// (9 déc. : « la souris sort de l'écran ». Avant, UN seul refus du navigateur — fréquent : il refuse de recapturer pendant ~1 s
+//  après Échap, ou si on clique trop tôt — passait lockFailed à vrai pour toute la partie, et la souris n'était plus jamais capturée.
+//  Maintenant, l'abandon définitif n'arrive que si la capture n'a JAMAIS marché et a été refusée 3 fois ; sinon on réessaie au clic suivant.)
+let lockOK = false, lockFails = 0;
+const lockRefused = () => { lockFails++; lockFailed = !lockOK && lockFails >= 3; updateLockHint(); };
+document.addEventListener('pointerlockerror', lockRefused);
 // Capture du curseur : la souris reste dans le jeu et pilote la caméra. Échap la libère (menus), un clic la reprend.
 function captureMouse() {
   try {
     let r; try { r = canvas.requestPointerLock({ unadjustedMovement: true }); } catch (_) { r = canvas.requestPointerLock(); }
-    if (r && r.catch) r.catch(() => { try { const r2 = canvas.requestPointerLock(); if (r2 && r2.catch) r2.catch(() => { lockFailed = true; updateLockHint(); }); } catch (_) { lockFailed = true; updateLockHint(); } });
-  } catch (_) { lockFailed = true; updateLockHint(); }
+    if (r && r.catch) r.catch(() => { if (locked()) return; try { const r2 = canvas.requestPointerLock(); if (r2 && r2.catch) r2.catch(() => { if (!locked()) lockRefused(); }); } catch (_) { lockRefused(); } });
+  } catch (_) { lockRefused(); }
 }
 function setMouseCapture(on) { opts.mouseCapture = on; if (!on && locked()) document.exitPointerLock(); updateLockHint(); }
 function updateLockHint() {
@@ -912,6 +897,12 @@ canvas.addEventListener('pointerdown', (e) => {
   if (e.button === 0) { mouseBtn.l = true; mouseBtn.lTap = true; mouseBtn.seq = (mouseBtn.seq || 0) + 1; }
   if (e.button === 2) { mouseBtn.r = true; mouseBtn.rTap = true; }
 });
+// (en partie, un clic sur le HUD posé par-dessus la scène — jauges, bandeau, messages — recapture aussi la souris ; pas sur un bouton ni un menu)
+document.addEventListener('pointerdown', (e) => {
+  if (isTouch || e.target === canvas || locked() || !opts.mouseCapture || lockFailed || !G?.allowInput?.()) return;
+  if (e.target.closest?.('button, a, input, select, textarea, label, .lil-gui, .on')) return;
+  captureMouse();
+}, true);
 // Geste de souris pour pousser un objet traîné (table, piano...) : clic gauche maintenu + mouvement brusque.
 // La direction du geste = direction de la poussée ; son ampleur et sa vitesse = sa force.
 let gesture = null;
@@ -951,7 +942,7 @@ addEventListener('mousemove', (e) => {
   camYaw -= (e.clientX - lastX) * 0.006; camPitch = Math.min(pitchHi(), Math.max(pitchLo(), camPitch + (e.clientY - lastY) * 0.005));
   lastX = e.clientX; lastY = e.clientY;
 });
-document.addEventListener('pointerlockchange', () => { updateLockHint(); if (!locked()) { mouseBtn.l = mouseBtn.r = false; if (G && !G.resuming && G.allowInput()) G.showPause(); } });
+document.addEventListener('pointerlockchange', () => { if (locked()) { lockOK = true; lockFails = 0; lockFailed = false; } updateLockHint(); if (!locked()) { mouseBtn.l = mouseBtn.r = false; if (G && !G.resuming && G.allowInput()) G.showPause(); } });
 addEventListener('pointerup', (e) => { if (e.button === 0) { if (mouseBtn.l) gestureRelease(); mouseBtn.l = false; } if (e.button === 2) mouseBtn.r = false; if (e.button === 1 || e.button === 0) dragging = false; });
 canvas.addEventListener('wheel', (e) => { camDist = Math.min(9, Math.max(1.8, camDist * (1 + Math.sign(e.deltaY) * 0.1))); }, { passive: true });
 const pushFx = [];
@@ -1087,26 +1078,15 @@ function highlight(o) {
   o.view.traverse((m) => { if (m.userData.hlOrig) { m.material.emissive.setRGB(1.0 * k, 0.7 * k, 0.3 * k); } });
 }
 function thinkBots(dt) { for (const h of humans) if (h !== player) { if (round.byIdx.has(h.index)) modeBotThink(h, sim, round, dt, Math.random); else npcThink(h, sim, dt, Math.random, player); } }
-let seqOff = 0, jumpBufT = 0; const PIGEON_Z = 5.6;
+let seqOff = 0, jumpBufT = 0, kickHoldT = 0; const PIGEON_Z = 5.6;
 // point visé par le réticule (centre de l'écran) : rayon depuis la caméra, en ignorant son propre corps et l'objet tenu
 const _rd = new THREE.Vector3();
-const _rc = new THREE.Raycaster();
 function reticlePoint() {
   if (!sim?.world || !player) return null;
   camera.getWorldDirection(_rd); const o = camera.position, R = sim.R, own = new Set(player.list.map((q) => q.rb.handle));
   if (player.carry) own.add(player.carry.obj.rb.handle); for (const a of player.arms) if (a.hold) own.add(a.hold.obj.rb.handle);
-  // En ligne, la simulation locale ne calcule rien : le monde physique n'est jamais mis à jour pour les requêtes, le rayon ne
-  // touchait RIEN et le point visé partait à 40 m → l'objet s'envolait très vite, très haut, loin de la courbe affichée.
-  // On vise alors sur ce qui est dessiné (décor + objets), en ignorant tout ce qui est entre la caméra et son propre perso.
-  if (net.active) {
-    _rc.set(o, _rd); _rc.far = 40; const pc = player.parts.chest.rb.translation(), skip = Math.hypot(pc.x - o.x, pc.y - o.y, pc.z - o.z) + 0.45;
-    const hits = _rc.intersectObjects(scene.children, true);
-    const h = hits.find((x) => x.distance > skip && x.object.visible && !x.object.isSprite && !x.object.userData?.noAim && (x.object.material?.opacity ?? 1) > 0.3);
-    if (!h) return null; const t = h.distance; return { x: o.x + _rd.x * t, y: o.y + _rd.y * t, z: o.z + _rd.z * t };
-  }
   const hit = sim.world.castRay(new R.Ray({ x: o.x, y: o.y, z: o.z }, { x: _rd.x, y: _rd.y, z: _rd.z }), 40, true, undefined, undefined, undefined, undefined, (c) => { const b = c.parent(); return !b || !own.has(b.handle); });
-  if (!hit) return null;   // (rien sous le réticule, le ciel : on lance dans la direction de la caméra, pas vers un point à 40 m)
-  const t = hit.timeOfImpact; return { x: o.x + _rd.x * t, y: o.y + _rd.y * t, z: o.z + _rd.z * t };
+  const t = hit ? hit.timeOfImpact : 40; return { x: o.x + _rd.x * t, y: o.y + _rd.y * t, z: o.z + _rd.z * t };
 }
 function readInput(dt) {
   let mx = 0, mz = 0;
@@ -1132,7 +1112,9 @@ function readInput(dt) {
   const downNow = player.state === 'au sol' && !player.ko;
   inp.getup = (downNow && keys.has('KeyF')) || (downNow && (mouseBtn.l || !!mouseBtn.lTap));
   // debout : F (ou clic molette) = coup de jambe (genou si l'adversaire est collé, sinon coup de pied qui repousse)
-  inp.kick = !downNow && (keys.has('KeyF') || !!mouseBtn.mTap); mouseBtn.mTap = false;
+  // (un clic molette bref est gardé 0,1 s : à plus de 60 images/s, ou en ligne, un appui d'une seule image était perdu entre deux pas de simulation)
+  if (mouseBtn.mTap) kickHoldT = performance.now() + 100; mouseBtn.mTap = false;
+  inp.kick = !downNow && (keys.has('KeyF') || performance.now() < kickHoldT);
   inp.sprint = keys.has('ShiftLeft') || keys.has('ShiftRight');
   // (un clic très bref, entre deux images, compte quand même)
   inp.attack = !downNow && (mouseBtn.l || !!mouseBtn.lTap); mouseBtn.lTap = false;
@@ -1205,7 +1187,7 @@ function readInput(dt) {
   // les autres : IA simple (ou rien)
   if (G && !G.allowInput()) Object.assign(inp, { attack: false, grab: false, kick: false, jump: false, sprint: false, drink: false, push: false, getup: false, bowl: false, crouch: false, sit: false, hang: false });
   if (net.active) return;
-  if (round) { if (!G?.ff) thinkBots(dt); return; }   // (en accéléré, les IA réfléchissent à chaque pas de calcul)
+  if (round) { if (!G?.ff && !botDuel()) thinkBots(dt); return; }   // (en accéléré, les IA réfléchissent à chaque pas de calcul)
   for (const h of humans) if (h !== player) {
     if (opts.botsAttack) { if (h.role && h.role !== 'player') npcThink(h, sim, dt, Math.random, player); else botThink(h, player, dt, Math.random, sim); }
     else Object.assign(h.input, { x: 0, z: 0, slapL: false, slapR: false, attack: false, aimYaw: null });
@@ -1501,11 +1483,16 @@ const TICK = 1 / 60;
 let acc = 0, last = performance.now(), physMs = 0, frameN = 0;
 const tmpP = new THREE.Vector3(), tmpQ = new THREE.Quaternion(), camTarget = new THREE.Vector3(0, 1, 0);
 const camRay = new R.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 }); let camDistS = 3.4, camShake = 0, dilCamExtra = 0;
+let wasBotDuel = false;
+function botDuel() { return !net.active && round?.mode === 'joute' && G?.state === 'play' && !!round.duel?.length && round.duel.every((r) => r.h !== player); }
+const VISUALS = [updatePuddles, updateTrajectory, updateRopes, function dust() { updateDust(performance.now() / 1000); }];
 function frame(now) {
   requestAnimationFrame(frame);
   const realDt = Math.min(0.1, (now - last) / 1000); last = now;
   // (G.ff : manche jouée en accéléré en arrière-plan, quand le joueur éliminé passe aux résultats)
-  const ff = G?.ff && !net.active ? 10 : 1;
+  // (joute : un duel entre deux IA défile en accéléré — retour du 9 déc. : « pas intéressant de voir la suite contre des bots »)
+  const bd = botDuel(); if (bd && !wasBotDuel) G?.toast?.('Duel entre IA : en accéléré…'); wasBotDuel = bd;
+  const ff = (G?.ff || bd) && !net.active ? (bd && !G?.ff ? 8 : 10) : 1;
   acc += realDt * (opts.slowmo ? 0.25 : killcam && !net.active ? killcam.slow : ff);
   // repli sans capture : la caméra continue de tourner quand le curseur est au bord de l'écran
   if (!locked() && (lockFailed || !opts.mouseCapture) && mouseIn.inside && !mouseBtn.l) {
@@ -1551,12 +1538,8 @@ function frame(now) {
   if (dilDrive) { const sp = Math.hypot(myCart.rb.linvel().x, myCart.rb.linvel().z); pt = { x: pt.x, y: pt.y + 0.9, z: pt.z }; dilCamExtra += (Math.min(2.5, sp * 0.18) - dilCamExtra) * Math.min(1, realDt * 1.5); }
   // Joute en tournoi : ceux qui attendent leur tour regardent le duel en cours (caméra au-dessus de la lice)
   const jSpect = round?.mode === 'joute' && G?.state === 'play' && !killcam && myRec?.spectator && round.duel?.length === 2;
-  // (spectateur : caméra « télé » derrière l'un des deux jouteurs, on change de jouteur à chaque charge ; avant : vue fixe au
-  //  milieu de la lice, où il ne se passe rien pendant la préparation → « la vue reste bloquée au centre »)
-  if (jSpect) { const J = round.duel[(round.joute?.n || 0) % 2], H = J.horse || round.horses?.[(round.joute?.n || 0) % 2], c = J.h.parts.chest.rb.translation();
-    pt = { x: c.x, y: c.y + 0.5, z: c.z };
-    const f = H ? MM.qrot(H.body.rb.rotation(), { x: 0, y: 0, z: 1 }) : { x: Math.sign(-c.x) || 1, y: 0, z: 0 };
-    if (performance.now() - (lastLookT || 0) > 900) { let d = Math.atan2(-f.x, -f.z) + 0.25 - camYaw; d = Math.atan2(Math.sin(d), Math.cos(d)); camYaw += d * Math.min(1, realDt * 2.5); camPitch += (0.22 - camPitch) * Math.min(1, realDt * 1.5); } }
+  if (jSpect) { const a = round.duel[0].h.parts.chest.rb.translation(), b = round.duel[1].h.parts.chest.rb.translation(); pt = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 + 0.6, z: (a.z + b.z) / 2 };
+    if (performance.now() - (lastLookT || 0) > 900) { let d = Math.PI / 2 + 0.35 - camYaw; d = Math.atan2(Math.sin(d), Math.cos(d)); camYaw += d * Math.min(1, realDt * 1.2); camPitch += (0.32 - camPitch) * Math.min(1, realDt * 1.5); } }
   if (dilSpect && round.dil) { const cp = round.dil.W.chassis.rb.translation(); pt = { x: cp.x, y: cp.y + 1.2, z: cp.z };
     if (performance.now() - (lastLookT || 0) > 900) { const f = MM.qrot(round.dil.W.chassis.rb.rotation(), { x: 0, y: 0, z: 1 }); let d = Math.atan2(-f.x, -f.z) + 0.5 - camYaw; d = Math.atan2(Math.sin(d), Math.cos(d)); camYaw += d * Math.min(1, realDt * 1.2); camPitch += (0.35 - camPitch) * Math.min(1, realDt * 1.5); } }
   // Lasso, à pied : caméra plus haute et plus à plat qu'à cheval, pour voir loin (les cavaliers qui chargent, l'enclos)
@@ -1580,7 +1563,7 @@ function frame(now) {
   // la caméra ne traverse pas le plancher du balcon, l'escalier ni les murs : elle se rapproche
   const cdir = { x: Math.sin(camYaw) * Math.cos(camPitch), y: Math.sin(camPitch), z: Math.cos(camYaw) * Math.cos(camPitch) };
   camRay.origin = { x: camTarget.x, y: camTarget.y, z: camTarget.z }; camRay.dir = cdir;
-  const camD = jSpect ? Math.max(camDist, 7) : dilDrive ? Math.max(camDist, 7.6) + dilCamExtra : dilSpect ? Math.max(camDist, 9) : pkH ? Math.max(camDist, 5.8) : myCart ? Math.max(camDist, 6.2) : footLasso ? Math.max(camDist, 4.4) : qRun ? Math.max(camDist, 4.2) : camDist;
+  const camD = jSpect ? Math.max(camDist, 10 + Math.min(8, Math.hypot(round.duel[0].h.parts.chest.rb.translation().x - round.duel[1].h.parts.chest.rb.translation().x) * 0.25)) : dilDrive ? Math.max(camDist, 7.6) + dilCamExtra : dilSpect ? Math.max(camDist, 9) : pkH ? Math.max(camDist, 5.8) : myCart ? Math.max(camDist, 6.2) : footLasso ? Math.max(camDist, 4.4) : qRun ? Math.max(camDist, 4.2) : camDist;
   const ch = sim.world.castRay(camRay, camD + 0.2, true, undefined, groups(GROUP.STATIC, GROUP.STATIC), undefined, undefined, (c) => { const b = c.parent(); return !!b && b.isFixed() && !sim.railBodies?.has(b.handle); });
   const dEff = ch ? Math.max(0.4, ch.timeOfImpact - 0.2) : camD;
   camDistS += (dEff - camDistS) * Math.min(1, realDt * (dEff < camDistS ? 25 : 4));
@@ -1682,7 +1665,9 @@ function frame(now) {
   if (snd.ready) { snd.pauseMusic?.(!!sim.musicPaused && !!round);
   }
   updateCompass();
-  fx.update(realDt); updateBarman(); updateBanjos(); updateSound(realDt); G.update(realDt); updatePuddles(); updateTrajectory(); updateRopes(); updateDust(performance.now() / 1000);
+  fx.update(realDt); updateBarman(); updateBanjos(); updateSound(realDt); G.update(realDt);
+  // (décor animé purement visuel : une erreur ici ne doit jamais empêcher l'image d'être dessinée — 9 déc. : une erreur dans les cordes du lasso figeait l'écran)
+  for (const fn of VISUALS) try { fn(); } catch (e) { if (!fn._warned) { fn._warned = true; console.error('affichage', fn.name, e); } }
   updateDustPuffs(realDt);
   for (let i = shards.length - 1; i >= 0; i--) { const sh = shards[i]; sh.t -= realDt; sh.v.y -= 9.8 * realDt; sh.m.position.addScaledVector(sh.v, realDt); if (sh.m.position.y < 0.01) { sh.m.position.y = 0.01; sh.v.multiplyScalar(0.3); } sh.m.rotation.x += realDt * 9; if (sh.t <= 0) { scene.remove(sh.m); shards.splice(i, 1); } }
   // objet saisissable le plus proche : surligné
@@ -1742,7 +1727,7 @@ function crashKillcam(ev) {
 }
 // Joute : chaque coup de pioche qui touche (cavalier ou cheval) a sa killcam ; elle dure tant que le corps (ou le cheval) bouge encore
 function jouteKillcam(ev) {
-  if (!killcamsOn() || !G || !G.allowInput() || round?.mode !== 'joute' || killcam?.crash || (killcam?.joute && killcam.t < 0.4)) return;
+  if (!killcamsOn() || !G || !G.allowInput() || round?.mode !== 'joute' || botDuel() || killcam?.crash || (killcam?.joute && killcam.t < 0.4)) return;
   const opp = round.duel?.find((r) => r.h.index === (ev.to ?? ev.horseOf)); if (!opp) return;
   killcam = { joute: true, victim: opp.h, horse: opp.horse, focusHorse: ev.zone === 'cheval', t: 0, dur: 7.5, minDur: 3.2, slow: 0.2, a0: camYaw + (Math.random() < 0.5 ? 1.3 : -1.3) };
   killcamLast = performance.now() / 1000; snd.legend?.();
@@ -1793,7 +1778,7 @@ function directorCam(dt) {
 }
 // déroulé du jeu : menu, personnalisation, série solo, scores
 G = new GameFlow({
-  scene, startRound, netRound, netState, netSnap, hostStart, sim: () => sim, focus: () => { if (!isTouch && opts.mouseCapture && !lockFailed) try { captureMouse(); } catch (_) {} },
+  scene, startRound, netRound, netState, netSnap, sim: () => sim, focus: () => { if (!isTouch && opts.mouseCapture && !lockFailed) try { captureMouse(); } catch (_) {} },
   netLeaveRound: () => { net.active = false; round = null; },
   // le joueur éliminé passe aux résultats : la manche file en arrière-plan (figurants au repos, bagarre qui s'emballe)
   fastResolve: (on) => { if (!round || !sim) return; round.rush = !!on && round.mode === 'dm'; if (on) sim.ffActive = (h) => { const r = round.byIdx.get(h.index); return !!r && !r.h.ko && !(round.alive && !round.alive.has(r.pid)) && !(r.cart && (r.cart.out || r.cart.fin !== null)); }; else sim.stopFF?.(); },
@@ -1846,7 +1831,7 @@ initTouch({
     else {
       B.attack = { label: held ? (held.hold.obj.full ? 'Boire' : 'Lancer') : p.carry ? 'Lancer' : p.drag ? 'Pousser' : (p.sprintK || 0) > 0.5 ? 'Pousser' : 'Frapper', icon: 'fist' };
       B.grab = { label: held || p.carry || p.drag ? 'Lâcher' : near ? (near.mass >= 2 ? 'Agripper' : 'Saisir') : 'Saisir', icon: 'hand', off: !(held || p.carry || p.drag || near), hot: !!near && !held && !p.carry };
-      B.kick = { label: p.foe && p.foe.dist < CFG.kneeDist ? 'Genou' : 'Pied', icon: 'boot', off: p.state !== 'debout' || p.energy < CFG.kickCost * 0.5 };
+      B.kick = { label: p.foe && p.foe.dist < CFG.kneeDist ? 'Genou' : 'Pied', icon: 'boot', off: p.state !== 'debout' || p.energy < 2 };
       B.jump = { label: 'Saut', icon: 'jump', off: p.energy < CFG.jumpCost }; B.run = { label: 'Courir', icon: 'run' };
     }
     const aimDrag = !!(held || p.carry || (md === 'quilles' && rec?.i === round?.thrower));
