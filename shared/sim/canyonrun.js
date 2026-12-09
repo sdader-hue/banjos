@@ -21,7 +21,8 @@ export const JUMPS = [{ z: 95, h: 0.9 }, { z: 252, h: 0.8 }, { z: 338, h: 1.0 },
 export const RAVINE = { z: 212, half: 4.5, bridge: 2.5 };   // (bridge : demi-largeur du tablier, = l'axe des poteaux)
 export const CLIFF = { z0: 420, z1: 500, side: 1 };
 // raccourcis : cordes à travers les grandes courbes (de la piste à la piste), étroits et bosselés
-export const SHORTCUTS = [{ z1: 22, z2: 120, half: 3.4 }, { z1: 304, z2: 404, half: 3.4 }].map((s) => ({ ...s, a: { x: runX(s.z1), z: s.z1 }, b: { x: runX(s.z2), z: s.z2 } }));
+// (9 déc. : demi-largeur 2.7 → 4.2 et bosses adoucies : la diligence peut aussi les prendre — avant, barrière invisible + chemin trop étroit pour l'attelage)
+export const SHORTCUTS = [{ z1: 22, z2: 120, half: 4.2 }, { z1: 304, z2: 404, half: 4.2 }].map((s) => ({ ...s, a: { x: runX(s.z1), z: s.z1 }, b: { x: runX(s.z2), z: s.z2 } }));
 export function runY(z) {
   let y = 4 * Math.sin(z / 80) + 2 * Math.sin(z / 33) - 10 * sm(160, 240, z) + 7 * sm(380, 440, z);
   // tremplins naturels : montée douce, rebord franc (on décolle)
@@ -39,17 +40,9 @@ export function runGround(x, z) {
   // le ravin : on ne passe que par le pont (une langue de terre étroite, bordée de vide)
   { const rz = Math.abs(zc - RAVINE.z); if (rz < RAVINE.half + 2.5) { const k = (1 - sm(RAVINE.half, RAVINE.half + 2.5, rz)) * sm(0, 0.01, Math.abs(x - c) + 1); y = y * (1 - k) + (base - 28) * k; } }
   // raccourcis : un chemin creusé dans la falaise, un peu plus haut que la piste, cabossé
-  for (const s of SHORTCUTS) { const { t, d: ds } = segInfo({ x, z: zc }, s); if (ds > s.half + 5 || d < 0.5) continue;   // (jamais dans la piste principale : on n'y creuse pas de fossé)
-    /* sol du raccourci : pente régulière + une seule bosse douce (avant : ondulations de ±0.45 m tous les 16 m et ±0.25 m tous les 7 m, impraticables) ;
-       fond plat sur toute la largeur, parois qui ne montent qu'au-delà (la grille du terrain fait 2 m : il faut de la marge) */
-    /* le sol du raccourci part de la hauteur de la piste là où il la quitte et la rejoint à la hauteur où il y rentre
-       (sinon marche de 1.5 m à la sortie : la piste et la corde ne sont pas à la même altitude) */
-    if (!s.ends) { let tIn = 0, tOut = 1; const at = (u) => ({ x: s.a.x + (s.b.x - s.a.x) * u, z: s.a.z + (s.b.z - s.a.z) * u }), out = (u) => { const q = at(u); return Math.abs(q.x - runX(q.z)) - runW(q.z) >= 0.5; };
-      for (let u = 0; u <= 1; u += 0.005) if (out(u)) { tIn = u; break; } for (let u = 1; u >= 0; u -= 0.005) if (out(u)) { tOut = u; break; }
-      s.ends = { tIn, tOut, yIn: runY(at(tIn).z), yOut: runY(at(tOut).z) }; }
-    const E = s.ends, u = M.clamp((t - E.tIn) / Math.max(0.05, E.tOut - E.tIn), 0, 1);
-    const sy = E.yIn * (1 - u) + E.yOut * u + 0.5 * sm(0, 0.2, u) * sm(0, 0.2, 1 - u) + 0.08 * Math.sin(u * 19);
-    y = Math.min(y, sy + 0.04 * Math.sin(x * 0.7 + z * 0.31) + (RUN.wallH + 2) * sm(s.half + 0.8, s.half + 5, ds)); }
+  for (const s of SHORTCUTS) { const { t, d: ds } = segInfo({ x, z: zc }, s); if (ds > s.half + 3 || d < 0.5) continue;   // (jamais dans la piste principale : on n'y creuse pas de fossé)
+    const sy = runY(s.z1) * (1 - t) + runY(s.z2) * t + 1.4 * sm(0, 0.12, t) * sm(0, 0.12, 1 - t) + 0.25 * Math.sin(t * 38) + 0.1 * Math.sin(t * 91 + 1);
+    y = Math.min(y, sy + (RUN.wallH + 2) * sm(s.half, s.half + 3, ds)); }
   // fond du canyon derrière le départ et après l'arrivée : on ferme
   y += 30 * sm(RUN.finish + 22, RUN.finish + 40, z) + 30 * (1 - sm(RUN.z0 + 4, RUN.z0 + 20, z));
   return y;
@@ -83,6 +76,8 @@ export function buildCanyonRun(sim) {
       for (const sd of [-1, 1]) { const off = w + 0.7, px = c + n.x * sd * off, pz = zm + n.z * sd * off;
         const g3 = runGround(c + n.x * sd * (w + 3), zm + n.z * sd * (w + 3)), open = g3 < y0 + 1.2 || runGround(px, pz) < y0 - 0.5;
         if (open && g3 < y0 - 3) continue;   // (précipice, ravin : rien, c'est le danger)
+        // entrée / sortie de raccourci : ouverte à TOUS, diligence comprise (retour du 9 déc. : « mur invisible », le panneau invite à y passer)
+        if (open && SHORTCUTS.some((s) => segInfo({ x: px, z: pz }, s).d < s.half + 4)) continue;
         /* entrée de raccourci : barrière que seule la diligence voit (bits caisse/roues 1<<15 | 1<<14) — les cavaliers passent, la diligence ne s'y coince pas */
         const gr = open ? groups((1 << 15) | (1 << 14), (1 << 15) | (1 << 14)) : groups(GROUP.STATIC, 0xffff);
         sim.world.createCollider(Rr.ColliderDesc.cuboid(0.25, 1.3, 0.95).setTranslation(px, y0 + 0.9, pz).setRotation(M.qaxis(0, 1, 0, th)).setFriction(0.02).setRestitution(0.1).setCollisionGroups(gr), rb); nRail++; } }
@@ -101,10 +96,8 @@ export function buildCanyonRun(sim) {
     D.push({ kind: 'rock', pos: [c, y0 + 11, z], size: [w + 2.6, 1.6, 2.4], seed: 77 + z, color: 0xa85a3a, round: 0.25 }, { kind: 'rock', pos: [c - w * 0.6, y0 + 10, z], size: [2.4, 1.6, 2.2], seed: 78 + z, color: 0xa05638 }, { kind: 'rock', pos: [c + w * 0.6, y0 + 10, z], size: [2.4, 1.6, 2.2], seed: 79 + z, color: 0xa05638 }); }
   // le pont du ravin : tablier de planches, garde-corps (décor posé sur la langue de terre) ; panneau « Pont étroit »
   { const z0 = RAVINE.z - RAVINE.half - 2.5, z1 = RAVINE.z + RAVINE.half + 2.5;
-    for (let z = z0; z < z1; z += 0.55) { const c = runX(z); D.push({ shape: 'box', size: [RAVINE.bridge + 0.06, 0.04, 0.24], pos: [c, runY(z) - 0.02, z],   /* (tailles des boîtes de décor = demi-tailles : avant, ×2 → planches deux fois trop larges, poteaux au milieu) */ rot: [0, -Math.atan(40 / 45 * Math.cos(z / 45)), 0], color: r() < 0.5 ? 0x7a5636 : 0x6a4a2c }); }
-    for (const sd of [-1, 1]) for (let z = z0; z < z1; z += 2.2) { const c = runX(z); D.push({ shape: 'box', size: [0.07, 0.55, 0.07], pos: [c + sd * RAVINE.bridge, runY(z) + 0.55, z], color: 0x5a3e26 }); }
-    /* lisses (main courante et lisse basse) posées sur les poteaux, le long du bord */
-    for (const sd of [-1, 1]) for (let z = z0; z < z1 - 0.1; z += 1.1) { const zm = z + 0.55, c = runX(zm), yaw = -Math.atan(40 / 45 * Math.cos(zm / 45)); for (const hy of [1.05, 0.5]) D.push({ shape: 'box', size: [0.04, 0.035, 0.58], pos: [c + sd * RAVINE.bridge, runY(zm) + hy, zm], rot: [0, yaw, 0], color: 0x6a4a2c }); }
+    for (let z = z0; z < z1; z += 0.55) { const c = runX(z); D.push({ shape: 'box', size: [RAVINE.bridge * 2, 0.08, 0.48], pos: [c, runY(z) + 0.0, z], rot: [0, -Math.atan(40 / 45 * Math.cos(z / 45)), 0], color: r() < 0.5 ? 0x7a5636 : 0x6a4a2c }); }
+    for (const sd of [-1, 1]) for (let z = z0; z < z1; z += 2.2) { const c = runX(z); D.push({ shape: 'box', size: [0.12, 1.1, 0.12], pos: [c + sd * RAVINE.bridge, runY(z) + 0.55, z], color: 0x5a3e26 }); }
     /* tablier physique : exactement la largeur des planches (le terrain, lui, tombe dans le ravin sur toute la largeur) */
     { const Rr = sim.R, rb = sim.world.createRigidBody(Rr.RigidBodyDesc.fixed());
       for (let z = z0 - 1; z < z1 + 1; z += 1) { const zm = z + 0.5, c = runX(zm), th = Math.atan2(runX(zm + 0.5) - runX(zm - 0.5), 1), sl = Math.atan2(runY(zm + 0.5) - runY(zm - 0.5), 1);
@@ -123,7 +116,7 @@ export function buildCanyonRun(sim) {
   for (const z of [142, 232, 352, 476]) { const sd = z % 2 ? 1 : -1, p = edge(z, sd, 1.2); D.push({ kind: 'wagon', pos: [p.x, gy(p.x, p.z) - 0.25, p.z], yaw: r() * 3, rot: [0.15, r() * 3, 0.35 * sd], seed: z }, { kind: 'wheel', pos: [p.x - 1.5 * sd, gy(p.x, p.z) + 0.1, p.z + 2], r: 0.55, rot: [Math.PI / 2 - 0.2, r() * 3, 0] }); }
   // panneaux et poteaux indicateurs
   const sign = (z, sd, text, sub) => { const p = edge(z, sd, 0.8), y = gy(p.x, p.z); D.push({ kind: 'sign', text, sub, size: [2.2, 0.8], pos: [p.x, y + 2.1, p.z], rot: [0, Math.PI + (sd > 0 ? -0.5 : 0.5), 0], bg: '#5a3a22', fg: '#f0d8a8' }, { shape: 'box', size: [0.12, 2.0, 0.12], pos: [p.x, y + 1.0, p.z], color: 0x5a4030 }); };
-  sign(-8, -1, 'DILIGENCE', 'Départ'); sign(22 + (SHORTCUTS[0].ends?.tIn ?? 0) * 98 - 8, 1, 'RACCOURCI', 'Périlleux ↗'); sign(194, -1, 'PONT ÉTROIT', 'Ralentir !'); sign(300, 1, 'RACCOURCI', 'Par la falaise'); sign(418, 1, 'PRÉCIPICE', 'Danger'); sign(150, -1, 'GORGE ÉTROITE', '');
+  sign(-8, -1, 'DILIGENCE', 'Départ'); sign(26, 1, 'RACCOURCI', 'Périlleux ↗'); sign(194, -1, 'PONT ÉTROIT', 'Ralentir !'); sign(300, 1, 'RACCOURCI', 'Par la falaise'); sign(418, 1, 'PRÉCIPICE', 'Danger'); sign(150, -1, 'GORGE ÉTROITE', '');
   // l'arrivée : banderole entre deux mâts
   { const z = RUN.finish, c = runX(z), w = runW(z), y = runY(z); D.push({ kind: 'flagpole', pos: [c - w, y, z], h: 6.5 }, { kind: 'flagpole', pos: [c + w, y, z], h: 6.5 }, { kind: 'bunting', ends: [[c - w, y + 6, z], [c + w, y + 6, z]], sag: 1.2 },
     { kind: 'sign', text: 'ARRIVÉE', sub: 'Fort Banjos', size: [5, 1.4], pos: [c, y + 4.6, z], rot: [0, Math.PI, 0], bg: '#3a2a20', fg: '#f6e2b0' }); }
@@ -145,7 +138,7 @@ export function buildCanyonRun(sim) {
     for (let k = 0; k < 4; k++) { const x = c + (r() - 0.5) * 3, zz = z + (r() - 0.5) * 3, y = gy(x, zz);
       props.push(k % 2 ? sim.addBody({ kind: 'tonneau', pos: { x, y: y + 0.45, z: zz }, mass: 22, friction: 0.6, cols: [{ shape: 'cyl', size: [0.42, 0.3], color: 0x7a5030 }, { shape: 'cyl', size: [0.03, 0.31], off: [0, 0.25, 0], color: 0x555555 }, { shape: 'cyl', size: [0.03, 0.31], off: [0, -0.25, 0], color: 0x555555 }] })
         : sim.addBody({ kind: 'caisse', pos: { x, y: y + 0.36, z: zz }, rotY: r() * 3, mass: 18, friction: 0.7, cols: [{ shape: 'box', size: [0.35, 0.35, 0.35], color: 0xa07840 }] })); } }
-  for (const z of [22, 304]) { const s = SHORTCUTS.find((q) => q.z1 === z); runGround(s.a.x, s.a.z + 1); const dx = s.b.x - s.a.x, dz = s.b.z - s.a.z, L = Math.hypot(dx, dz), t = (s.ends?.tIn ?? 0.18) + 6 / L,   /* (barrière juste après l'entrée réelle du raccourci, jamais sur la piste) */ x = s.a.x + dx * t, zz = s.a.z + dz * t, yaw = Math.atan2(dx, dz) + Math.PI / 2;
+  for (const z of [22, 304]) { const s = SHORTCUTS.find((q) => q.z1 === z), dx = s.b.x - s.a.x, dz = s.b.z - s.a.z, L = Math.hypot(dx, dz), t = 0.18, x = s.a.x + dx * t, zz = s.a.z + dz * t, yaw = Math.atan2(dx, dz) + Math.PI / 2;
     props.push(sim.addBody({ kind: 'barrière', pos: { x, y: gy(x, zz) + 0.6, z: zz }, rotY: yaw, mass: 14, friction: 0.7, cols: [{ shape: 'box', size: [2.3, 0.05, 0.05], off: [0, 0.3, 0], color: 0x7a5636 }, { shape: 'box', size: [2.3, 0.05, 0.05], off: [0, -0.1, 0], color: 0x7a5636 }, { shape: 'box', size: [0.06, 0.55, 0.06], off: [-2.2, -0.05, 0], color: 0x5a3e26 }, { shape: 'box', size: [0.06, 0.55, 0.06], off: [2.2, -0.05, 0], color: 0x5a3e26 }] })); }
   sim.runProps = props;
 }

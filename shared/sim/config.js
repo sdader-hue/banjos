@@ -5,7 +5,7 @@ export const CFG = {
   massScale: 1.2,          // multiplie la masse de tous les segments
   physicsHz: 180,
   // coups de jambe : genou au corps à corps (adversaire à moins de kneeDist), sinon coup de pied qui repousse
-  musicianKoTime: 7, musicianFightTime: 6, stanceMinWidth: 0.12, stanceFixWidth: 0.11, stanceMaxOffset: 0.1, kneeDist: 0.85, kickCost: 12, kickShiftK: 30, kickPelvis: 0.5, impactDrop: 2.2, shatterSpeed: 5.5, kickBackTime: 0.7, kickBackSpeed: 2.6, kickSpeed: 2.4, kickLunge: 10, kneeLunge: 3, kickHeight: 0.15,
+  musicianKoTime: 7, musicianFightTime: 6, stanceMinWidth: 0.12, stanceFixWidth: 0.11, stanceMaxOffset: 0.1, kneeDist: 0.85, kickCost: 7, kickShiftK: 30, kickPelvis: 0.5, impactDrop: 2.2, shatterSpeed: 5.5, kickBackTime: 0.7, kickBackSpeed: 2.6, kickSpeed: 2.4, kickLunge: 10, kneeLunge: 3, kickHeight: 0.15,
   kickImpulse: 380, kneeImpulse: 230, kickRecoil: 0.35, kickDamage: 12, kneeDamage: 18, kickSepV: 2.6, kneeSepV: 2.8, kickSepSelf: 0.5, kickSepDist: 1.15, kickReachTol: 0.36, kickStepFrom: 0.9, kickStepV: 1.6,
   seatHoldForce: 1500, seatReserve: 2.0, seatPhaseMax: 14, claimImpulse: 230,     // N : force max qui tient le bassin sur une chaise musicale (plus en maintenant « s'asseoir »)
   punchIdleGate: 0.02, punchRecover: 0.2, punchRecoverMin: 0.07, punchBuffer: 0.4, punchMinHold: 0.03, punchChainAt: 0.45, kickSpeedMin: 1.2, kickSpeedRef: 5.5, kneeSpeedRef: 3.5,
@@ -169,12 +169,6 @@ export const CFG = {
 
   // Chute
   fallTilt: 55,
-  calmAfterHit: 1.5,      // s : après un coup reçu, seuils de chute normaux ; sinon on tient mieux (faux pas, meubles, marche)
-  calmTiltBonus: 15,      // degrés de plus avant de basculer sans coup reçu
-  calmLowT: 1.8,          // accroupi trop bas : durée × 1.8 sans coup reçu
-  calmLowK: 0.8,
-  calmShoveK: 0.35,       // perte de contrôle d'une bousculade × 0.35 sans coup reçu          // seuil de hauteur immédiat × 0.8 sans coup reçu
-
   fallHeight: 0.5,        // fraction de la hauteur du CdM debout
   fallenMinTime: 1.5,
   getupTime: 0.9,          // s : relevé rapide
@@ -189,11 +183,12 @@ export const CFG = {
   jumpTime: 0.16,
   jumpCrouch: 0.25,        // s de flexion avant de pousser
   energyMax: 100,
-  energyRegenMove: 1.2,    // /s en bougeant (au repos : energyRegen)
+  energyRegenMove: 3,      // /s en bougeant (au repos : energyRegen) — (9 déc. : 1.2 → 3, quelques sauts vidaient la jauge)
   hitEnergyLoss: 0.8,      // énergie perdue par point de vie perdu
   // Muscles = f(énergie, ivresse)
-  muscleFullEnergy: 0.55,  // au-dessus de 55 % d'énergie : muscles au maximum
-  muscleMin: 0.22,         // énergie à zéro : il ne reste presque que le ragdoll
+  // (9 déc. : avant 0.55 / 0.22 → sous 55 % d'énergie le corps se ramollissait et s'effondrait tout seul après quelques sprints sautés)
+  muscleFullEnergy: 0.3,   // au-dessus de 30 % d'énergie : muscles au maximum
+  muscleMin: 0.55,         // énergie à zéro : corps mou mais encore debout (l'ivresse, elle, peut toujours mener au ragdoll)
   soberRate: 0.004,        // ivresse perdue par seconde
   drunkMuscleFrom: 0.75,    // ivresse à partir de laquelle les muscles lâchent
   drunkMuscleTo: 1.3,      // ivresse "ivre mort"
