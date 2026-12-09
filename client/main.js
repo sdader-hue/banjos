@@ -14,6 +14,7 @@ import { SoundEngine } from './audio.js';
 import BANJO_MP3 from './banjo_mp3.js';
 import { createRound, tickRound, modeBotThink, ARENA_OF, activeZone } from '../shared/game/modes.js';
 import { isTouch, touch, initTouch, touchTick } from './touch.js';
+import { killcamsOn } from './prefs.js';
 import { GameFlow, loadOutfit } from './game.js';
 import { applySnapshot, applyHumanMeta, SNAP_RATE, INPUT_RATE } from '../shared/net/proto.js';
 import { modeNetIn, applyColsState } from '../shared/net/modenet.js';
@@ -118,7 +119,7 @@ function netSnap(buf) { if (!net.active) return; applySnapshot(sim, buf, net.byN
 function netSendInput(dt) {
   if (!net.active || !G?.net || G.state !== 'play') return;
   net.inT += dt; if (net.inT < 1 / INPUT_RATE) return; net.inT = 0;
-  const i = player.input; G.net.send({ t: 'input', i: { x: i.x, z: i.z, lat: i.lat, pick: i.pick, cart: i.cart, aimYaw: i.aimYaw, aimPitch: i.aimPitch, attack: i.attack, attackSeq: i.attackSeq, grab: i.grab, kick: i.kick, jump: i.jump, sprint: i.sprint, drink: i.drink, push: i.push, getup: i.getup, shove: i.shove } });
+  const i = player.input; G.net.send({ t: 'input', i: { x: i.x, z: i.z, lat: i.lat, pick: i.pick, cart: i.cart, aimYaw: i.aimYaw, aimPitch: i.aimPitch, aimPoint: i.aimPoint, attack: i.attack, attackSeq: i.attackSeq, grab: i.grab, kick: i.kick, jump: i.jump, sprint: i.sprint, drink: i.drink, push: i.push, getup: i.getup, shove: i.shove } });
   i.shove = null;
 }
 let round = null;   // manche en cours (série) ; null en bac à sable
@@ -610,7 +611,11 @@ function soundEvent(ev) {
       fx.stream(() => { const t = sh.translation(), q = sh.rotation(); return new THREE.Vector3(0.24 * sd, 0.2, 0).applyQuaternion(new THREE.Quaternion(q.x, q.y, q.z, q.w)).add(new THREE.Vector3(t.x, t.y, t.z)); }, () => { const q = sh.rotation(); return new THREE.Vector3(sd, 0.6, 0).applyQuaternion(new THREE.Quaternion(q.x, q.y, q.z, q.w)); }, 3.5, 40, 0.9);
       const limb = sim.props.find((o) => o.nid === ev.limb); if (limb) fx.stream(() => { const t = limb.rb.translation(), q = limb.rb.rotation(); return new THREE.Vector3(0, 0.16, 0).applyQuaternion(new THREE.Quaternion(q.x, q.y, q.z, q.w)).add(new THREE.Vector3(t.x, t.y, t.z)); }, () => new THREE.Vector3(0, 1, 0), 2.5, 18, 0.5); }
     if (h) snd.shout(P3(h.parts.head.rb.translation()), 'fear', h.index % 5 === 3); }
+  else if (ev.type === 'armBack') { const h = sim.humans[ev.who];   // (joute : nouvelle charge, le cavalier retrouve ses bras)
+    if (h?.view) for (const sd of ev.sides || ['L', 'R']) { for (const pn of ['uarm' + sd, 'farm' + sd]) { const g = h.view.groups[pn]; if (g) g.visible = true; } const it = h.view['item' + sd]; if (it) it.visible = true; } }
   else if (ev.type === 'horseJump') snd.whoosh(P3(ev.pos), 0.5);
+  else if (ev.type === 'horseRear') snd.whoosh(P3(ev.pos), 0.7);   // (cabrage au départ de la charge)
+  else if (ev.type === 'horseRearEnd') snd.bodyFall(P3(ev.pos), 0.55);
   else if (ev.type === 'horseLand') snd.bodyFall(P3(ev.pos), ev.hard ? 1 : 0.45);
   else if (ev.type === 'charge') { snd.bodyFall(P3(ev.pos), Math.min(1, ev.dv / 6)); const h = sim.humans[ev.to]; if (h) snd.shout(P3(h.parts.head.rb.translation()), 'fear', h.index % 5 === 3); if (ev.dv > 3) fx.splinters?.(new THREE.Vector3(ev.pos.x, 0.4, ev.pos.z), 0xd8b47a, 14); lassoKillcam(ev.to, ev.who, ev.dv > 6.5 ? 2 : 1); }
   else if (ev.type === 'teamHit') { snd.metalHit?.(P3(ev.pos), Math.min(1, ev.J / 70), ev.zone === 'cheval' ? 1 : 0); if (ev.J > 55) lassoKillcam(ev.to, ev.from, ev.zone === 'cheval' ? 1 : 1); }
@@ -723,24 +728,51 @@ function pickPreview() {
   if (round?.mode !== 'lasso') return null; const r = round.players.find((x) => x.h === player); if (!r || !(r.pkAim > 0) || r.thrown) return null;
   const A = pickThrowAim(player, sim, round); pickLock = A.lock || null; pickLockPart = A.part || null; return { from: A.from, vel: A.vel, damp: 0.02 };
 }
-// cordes de lasso : segments fins, avec du mou quand la corde est détendue ; boucle qui tourne au-dessus de la tête
-const ropeMat = new THREE.MeshStandardMaterial({ color: 0xb08a50, roughness: 0.9 }), ropeGeo = new THREE.CylinderGeometry(0.014, 0.014, 1, 5, 1), ropePool = [], swirlViews = new Map();
-const swirlGeo = new THREE.TorusGeometry(0.36, 0.014, 4, 16);
+// cordes de lasso : une vraie corde épaisse (segments), qui pend quand elle est détendue et se raidit (et vibre) sous la tension.
+// Boucle : anneau ovale avec son nœud coulant (honda), qui tourne au-dessus de la tête pendant qu'on prépare, s'ouvre en vol face
+// à sa course, puis se resserre en nœud autour du buste du capturé ; la corde relie alors la corne de selle au nœud.
+const ropeMat = new THREE.MeshStandardMaterial({ color: 0xb08a50, roughness: 0.9 }), ropeTautMat = new THREE.MeshStandardMaterial({ color: 0xc9a466, roughness: 0.8 });
+const ropeGeo = new THREE.CylinderGeometry(0.02, 0.02, 1, 6, 1), ropePool = [], loopPool = [];
+const loopGeos = new Map(), torusFor = (R) => { const k = Math.max(2, Math.round(R * 20)); let g = loopGeos.get(k); if (!g) { g = new THREE.TorusGeometry(k / 20, 0.022, 6, 28); loopGeos.set(k, g); } return g; }, hondaGeo = new THREE.SphereGeometry(0.045, 6, 5);
+const _lq = new THREE.Quaternion(), _lv = new THREE.Vector3(), _up = new THREE.Vector3(0, 1, 0), _z = new THREE.Vector3(0, 0, 1);
 function updateRopes() {
-  let k = 0; const seg = (a, b) => { let m = ropePool[k]; if (!m) { m = new THREE.Mesh(ropeGeo, ropeMat); m.castShadow = true; scene.add(m); ropePool.push(m); } k++;
+  let k = 0, kl = 0;
+  const seg = (a, b, mat) => { let m = ropePool[k]; if (!m) { m = new THREE.Mesh(ropeGeo, ropeMat); m.castShadow = true; scene.add(m); ropePool.push(m); } k++;
+    m.material = mat || ropeMat;
     const d = new THREE.Vector3(b.x - a.x, b.y - a.y, b.z - a.z), L = d.length(); m.visible = L > 1e-3; if (!m.visible) return;
-    m.position.set((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2); m.scale.set(1, L, 1); m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize()); };
-  const rope = (a, b, slack) => { const n = 7; let prev = a; for (let i = 1; i <= n; i++) { const t = i / n, p = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t - slack * 4 * t * (1 - t), z: a.z + (b.z - a.z) * t }; seg(prev, p); prev = p; } };
+    m.position.set((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2); m.scale.set(1, L + 0.02, 1); m.quaternion.setFromUnitVectors(_up, d.normalize()); };
+  // corde de a à b : flèche (mou) en chaînette approchée ; tendue : droite, avec une petite vibration
+  const rope = (a, b, slack, taut = 0) => { const n = 12, tt = performance.now() / 1000; let prev = a;
+    for (let i = 1; i <= n; i++) { const t = i / n, bump = 4 * t * (1 - t), vib = taut > 0 ? taut * 0.025 * Math.sin(tt * 55 + i * 1.7) * bump : 0;
+      const p = { x: a.x + (b.x - a.x) * t + vib, y: a.y + (b.y - a.y) * t - slack * bump + vib, z: a.z + (b.z - a.z) * t };
+      seg(prev, p, taut > 0.5 ? ropeTautMat : ropeMat); prev = p; } };
+  // anneau de corde (rayon rx × rz), centre c, orienté par le quaternion q (plan de l'anneau = plan XY local), avec son nœud coulant
+  const loop = (c, q, rx, rz, honda = true) => { let o = loopPool[kl]; if (!o) { o = new THREE.Group(); const t = new THREE.Mesh(torusFor(0.4), ropeMat), hn = new THREE.Mesh(hondaGeo, ropeMat); t.castShadow = true; o.add(t, hn); o.userData = { t, hn }; scene.add(o); loopPool.push(o); } kl++;
+    o.visible = true; o.position.set(c.x, c.y, c.z); o.quaternion.copy(q); o.userData.t.geometry = torusFor(rx); o.userData.t.scale.set(1, rz / rx, 1);   // (épaisseur de corde constante, quelle que soit la taille de la boucle) o.userData.hn.visible = honda; o.userData.hn.position.set(rx, 0, 0);
+    _lv.set(rx, 0, 0).applyQuaternion(q); return { x: c.x + _lv.x, y: c.y + _lv.y, z: c.z + _lv.z }; };   // (renvoie le point du nœud : la corde part de là)
   const L = round?.mode === 'lasso' ? round.lasso : null;
   if (L) {
-    for (const c of L.caps) { const a = ropeFrom(c.by, sim), b = c.v.h.parts.chest.rb.translation(), d = Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z); rope(a, b, Math.max(0, c.L - d) * 0.45); }
-    for (const lp of L.loops) { if (lp.o.removed) continue; rope(sim.handPos(lp.by.h.arms[1]), lp.o.rb.translation(), 0.15); }
-    for (const r of round.players) { let m = swirlViews.get(r); const on = r.ls?.ph === 'tourne';
-      if (on && !m) { m = new THREE.Mesh(swirlGeo, ropeMat); scene.add(m); swirlViews.set(r, m); }
-      if (m) { m.visible = on; if (on) { const hp = sim.handPos(r.h.arms[1]); m.position.set(hp.x, hp.y + 0.12, hp.z); m.rotation.set(Math.PI / 2, 0, performance.now() / 90); } } }
-  } else for (const [, m] of swirlViews) m.visible = false;
+    // prises : nœud serré autour du buste, corde corne de selle → nœud, mou selon la longueur libre, vibration selon la tension
+    for (const c of L.caps) { const a = ropeFrom(c.by, sim), ch = c.v.h.parts.chest.rb, b0 = ch.translation(), cq = ch.rotation();
+      _lq.set(cq.x, cq.y, cq.z, cq.w).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2));
+      const tight = 1 - M_clamp01((c.t ?? 1) / 0.35), kn = loop(b0, _lq, 0.2 + 0.4 * tight, 0.15 + 0.4 * tight), d =   // (à la capture : la boucle se resserre sur le buste) Math.hypot(a.x - kn.x, a.y - kn.y, a.z - kn.z), slack = Math.max(0, c.L - d);
+      rope(a, kn, Math.min(1.6, slack * 0.45), M_clamp01(((c.F || 0) - 300) / 1100)); }
+    // boucle en vol : grande ouverte face à sa course (un peu couchée), la corde se déroule depuis la main avec du mou
+    for (const lp of L.loops) { if (lp.o.removed) continue; if (lp.o.view) lp.o.view.visible = false;
+      const p = lp.o.rb.translation(), v = lp.o.rb.linvel(); _lv.set(v.x, v.y * 0.4 + 0.6 * Math.hypot(v.x, v.z), v.z); if (_lv.lengthSq() < 1e-4) _lv.set(0, 1, 0);
+      _lq.setFromUnitVectors(_z, _lv.normalize()); const age = Math.min(1, (lp.t ?? 0.3) / 0.3), R0 = 0.35 + 0.3 * age;
+      const kn = loop(p, _lq, R0, R0 * 0.82), hp = sim.handPos(lp.by.h.arms[1]), d = Math.hypot(hp.x - kn.x, hp.y - kn.y, hp.z - kn.z); rope(hp, kn, Math.min(0.9, 0.12 + d * 0.04)); }
+    // préparation : la boucle tourne au-dessus de la tête (plus large et plus vite à mesure qu'elle se charge), reliée à la main
+    for (const r of round.players) { if (r.ls?.ph !== 'tourne') continue;
+      const hp = sim.handPos(r.h.arms[1]), c = Math.min(1, (r.ls.t || 0) / LASSO.swingT), w = performance.now() / 1000 * (7 + 6 * c), R0 = 0.38 + 0.22 * c;
+      const cx = hp.x + Math.sin(w) * R0 * 0.9, cz = hp.z + Math.cos(w) * R0 * 0.9, cy = hp.y + 0.35 + 0.05 * Math.sin(w * 2);
+      _lq.setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2 - 0.25).premultiply(new THREE.Quaternion().setFromAxisAngle(_up, w));
+      const kn = loop({ x: cx, y: cy, z: cz }, _lq, R0, R0 * 0.85); rope(hp, kn, 0.04); }
+  }
   for (let i = k; i < ropePool.length; i++) ropePool[i].visible = false;
+  for (let i = kl; i < loopPool.length; i++) loopPool[i].visible = false;
 }
+const M_clamp01 = (x) => Math.max(0, Math.min(1, x));
 function updateTrajectory() {
   pickLock = null; pickLockPart = null; const pr = lassoPreview() || pickPreview() || player.previewThrow?.(); trajLine.visible = !!pr;
   trajLine.material.color.setHex(pickLock ? 0x7dff6a : 0xfff0b0);   // (verte : visée calée sur une cible)
@@ -1035,6 +1067,15 @@ function highlight(o) {
 }
 function thinkBots(dt) { for (const h of humans) if (h !== player) { if (round.byIdx.has(h.index)) modeBotThink(h, sim, round, dt, Math.random); else npcThink(h, sim, dt, Math.random, player); } }
 let seqOff = 0, jumpBufT = 0; const PIGEON_Z = 5.6;
+// point visé par le réticule (centre de l'écran) : rayon depuis la caméra, en ignorant son propre corps et l'objet tenu
+const _rd = new THREE.Vector3();
+function reticlePoint() {
+  if (!sim?.world || !player) return null;
+  camera.getWorldDirection(_rd); const o = camera.position, R = sim.R, own = new Set(player.list.map((q) => q.rb.handle));
+  if (player.carry) own.add(player.carry.obj.rb.handle); for (const a of player.arms) if (a.hold) own.add(a.hold.obj.rb.handle);
+  const hit = sim.world.castRay(new R.Ray({ x: o.x, y: o.y, z: o.z }, { x: _rd.x, y: _rd.y, z: _rd.z }), 40, true, undefined, undefined, undefined, undefined, (c) => { const b = c.parent(); return !b || !own.has(b.handle); });
+  const t = hit ? hit.timeOfImpact : 40; return { x: o.x + _rd.x * t, y: o.y + _rd.y * t, z: o.z + _rd.z * t };
+}
 function readInput(dt) {
   let mx = 0, mz = 0;
   if (keys.has('KeyW') || keys.has('ArrowUp')) mz += 1;
@@ -1049,6 +1090,8 @@ function readInput(dt) {
   inp.z = fwd.z * mz + right.z * mx;
   inp.aimYaw = Math.atan2(fwd.x, fwd.z);            // le perso regarde là où vise la caméra
   inp.aimPitch = 0.32 - camPitch;                     // viser plus haut = lancer plus en cloche
+  // objet en main (souris) : le lancer vise le point exact sous le réticule (décor ou personnage), plus seulement l'inclinaison de la caméra
+  inp.aimPoint = !isTouch && !fpvOn && (player.carry || player.arms.some((a) => a.hold)) ? reticlePoint() : null;
   // tireur en vue subjective : on lance là où l'on regarde (un poil en cloche), et on ne bouge pas de son poste
   if (fpvOn) { inp.aimPitch = (-camPitch + 0.06 - CFG.throw2Loft) / CFG.throwPitchK; inp.lat = round?.mode === 'quilles' ? MM.clamp(mx, -1, 1) : 0; inp.x = inp.z = 0; } else inp.lat = undefined;
   inp.throwPitch = fpvOn && round?.mode === 'lasso' ? -camPitch : undefined;   // (pioche lancée : là où l'on regarde)   // (Quilles : gauche / droite le long de la ligne de lancer)
@@ -1325,7 +1368,7 @@ function updateKeys() {
   else if (md === 'diligence') rows = rec?.team === 'cocher' ? [K('Z / ↑', 'fouetter (accélérer)'), K('S / ↓ / Espace', 'freiner'), K('Q / D', 'diriger l’attelage'), K('À pied', 'approche-toi du banc pour y remonter', true)] : [K('Z / S / Q / D', 'cheval'), K('Clic G', 'maintenir : armer la pioche, relâcher : frapper (roues, caisse, chevaux, conducteur)', true)];
   else if (md === 'lasso' && rec?.team === 'pied' && !rec.caught) rows = [K('Z / Q / S / D', 'courir'), K('Maj', 'sprint'), K('Espace', 'sauter'), K('Clic G', 'maintenir : armer la pioche, relâcher : frapper', true), K('Clic D / E', 'maintenir : viser (la cible s’accroche), relâcher : lancer la pioche'), K('Souris', 'viser (haut : cavalier)')];
   else if (md === 'lasso') rows = rec?.caught ? [K('Clics répétés', 'se débattre', true), K('Clic D / E', 'maintenir : saisir la corde', true)] : [K('Z / S / Q / D', p.seat ? 'cheval' : 'marcher (vers ton cheval)'), K('Espace', 'sauter'), K('Clic G', 'maintenir (plus long = plus loin), relâcher : lancer', true), K('Souris', 'viser')];
-  else if (md === 'joute') rows = [K('Z / S', 'accélérer / freiner', true), K('Q / D', 'tourner'), K('Clic G', 'armer la pioche (le coup part au croisement)', true), K('Souris', 'viser haut (cavalier) / bas (cheval)')];
+  else if (md === 'joute') rows = [K('Z / S', 'accélérer / freiner', true), K('Q / D', 'tourner'), K('Clic G', 'maintenir : tendre la fourche (plus stable, plus fort) ; relâcher : estoc (part seul au croisement)', true), K('Souris', 'hauteur des dents : compense les secousses du cheval'), K('A / E', 'fourche plus en avant / plus sur le côté')];
   else if (md === 'mine') rows = [K('Q / D', 'diriger', true), K('Z', 'pousser (départ)', round.t < round.mine.t0 + 4), K('S / Espace', 'freiner'), K('A / E', 'se pencher'), K('Clic G', 'baffe au voisin')];
   else if (md === 'parkour' && pkA?.rec.h !== p) rows = [K('F', 'accélérer l’essai en cours', true), K('Souris', 'caméra')];
   else if (md === 'parkour' && p.hang) rows = [K('Z / S', 'se balancer (avant / arrière)', true), K('E / Clic D', 'relâcher : s’élancer', true)];
@@ -1532,7 +1575,7 @@ function frame(now) {
       K.pos.lerp(want, 1 - Math.exp(-realDt * 9)); K.look.lerp(look, 1 - Math.exp(-realDt * 14));
       camera.position.copy(K.pos); camera.lookAt(K.look); } }
   if (killcam && !(killcam.obj && killcam.phase === 'vol')) { const K = killcam; K.t += realDt; const v = K.victim;
-    if (K.t > K.dur || !v?.parts || !humans.includes(v) || !(G?.allowInput() ?? true) || (K.joute && round?.joute?.phase === 'prep')) { killOut = { pos: camera.position.clone(), q: camera.quaternion.clone(), t: 0 }; killcam = null; killcamLast = performance.now() / 1000; }
+    if (K.t > K.dur || !killcamsOn() || !v?.parts || !humans.includes(v) || !(G?.allowInput() ?? true) || (K.joute && round?.joute?.phase === 'prep')) { killOut = { pos: camera.position.clone(), q: camera.quaternion.clone(), t: 0 }; killcam = null; killcamLast = performance.now() / 1000; }
     else { const hb = K.horse?.body.rb, rider = v.parts.chest.rb, onHorse = !!v.seat || (K.crash && hb && M3d(rider.translation(), hb.translation()) < 7), tp = K.focusHorse && hb && onHorse ? hb.translation() : K.horse && hb && onHorse ? { x: (rider.translation().x + hb.translation().x) / 2, y: (rider.translation().y + hb.translation().y) / 2 + 0.2, z: (rider.translation().z + hb.translation().z) / 2 } : rider.translation(), ease = Math.min(1, K.t / 0.25), a = K.a0 + K.t * 0.9;
       if (K.joute && !K.ending && K.t > K.minDur) { const lv = rider.linvel(), hv = hb?.linvel() || { x: 0, y: 0, z: 0 }, still = Math.hypot(lv.x, lv.y, lv.z) < 1.4 && (!K.horse?.fallen || Math.hypot(hv.x, hv.y, hv.z) < 1.4); if (still || !onHorse && Math.hypot(lv.x, lv.z) < 2 && v.state === 'au sol' && v.stateTime > 1.2) { K.ending = true; K.dur = K.t + 1.2; } }
       const r = (K.crash ? 4.6 : K.joute ? 3.2 : 2.1) + 0.4 * Math.sin(K.t * 1.5) + Math.min(1.4, K.t * 0.35), want = new THREE.Vector3(tp.x + Math.sin(a) * r, Math.max(round?.mode === 'diligence' ? tp.y + 0.3 : 0.6, tp.y + 0.55 + Math.min(0.8, K.t * 0.2)), tp.z + Math.cos(a) * r);
@@ -1625,7 +1668,7 @@ let killOut = null, killcam = null, killcamLast = -99; const KILLCAM_GAP = 3.5; 
 const SCORE_RED = 300;   // (même seuil que le score rouge affiché au-dessus de la victime)
 // objet lancé qui va toucher quelqu'un (le joueur lance, ou c'est lui qui va le recevoir) : ralenti qui suit le lancer
 function throwKillcam() {
-  if (!G || !G.allowInput() || killcam || performance.now() / 1000 - killcamLast < (fpvOn ? 5 : KILLCAM_GAP)) return;   // (en vue subjective, pas trop souvent : on garde le rythme des lancers)
+  if (!killcamsOn() || !G || !G.allowInput() || killcam || performance.now() / 1000 - killcamLast < (fpvOn ? 5 : KILLCAM_GAP)) return;   // (en vue subjective, pas trop souvent : on garde le rythme des lancers)
   for (const o of sim.props) {
     if (!o.thrown || o.heldBy || o.removed || o._kcDone) continue;
     const by = o.thrown.by, lv = o.rb.linvel(), sp = Math.hypot(lv.x, lv.y, lv.z); if (sp < 5 || (o.mass < 2 && sp < 9)) continue;
@@ -1641,7 +1684,7 @@ function throwKillcam() {
 // Lasso par équipes : killcam sur les moments forts (charge, cavalier désarçonné / KO, cheval qui tombe), seulement si ça me concerne ou si c'est énorme
 // (lvl 1 : seulement si j'y suis mêlé ; 2 : aussi si c'est spectaculaire et que je n'ai rien eu depuis un moment ; 3 : toujours)
 function lassoKillcam(victimIdx, byIdx, lvl = 1) {
-  if (!G || !G.allowInput() || (round?.mode !== 'lasso' && round?.mode !== 'diligence') || killcam) return;
+  if (!killcamsOn() || !G || !G.allowInput() || (round?.mode !== 'lasso' && round?.mode !== 'diligence') || killcam) return;
   const now = performance.now() / 1000, mine = sim.humans[victimIdx] === player || sim.humans[byIdx] === player;
   if (!mine || now - killcamLast < KILLCAM_GAP) return;   // (uniquement ce qui arrive au joueur ou ce qu'il provoque : pas de killcam entre IA)
   const v = round.byIdx.get(victimIdx), b = round.byIdx.get(byIdx); if (!v?.h?.parts) return;
@@ -1653,7 +1696,7 @@ function lassoKillcam(victimIdx, byIdx, lvl = 1) {
 const M3d = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 function crashRec(hid) { return (round?.duel || round?.players || []).find((r) => r.horse?.id === hid) || null; }
 function crashKillcam(ev) {
-  if (!G || !G.allowInput() || killcam?.crash) return;
+  if (!killcamsOn() || !G || !G.allowInput() || killcam?.crash) return;
   const R = crashRec(ev.hid); if (!R?.h?.parts) return;
   // seulement si c'est mon cheval, ou si j'y suis mêlé (mon cheval, ou moi, à deux pas du choc)
   const myRec = round?.players?.find((r) => r.h === player), near = (b) => b && Math.hypot(b.translation().x - ev.pos.x, b.translation().z - ev.pos.z) < 4;
@@ -1663,14 +1706,14 @@ function crashKillcam(ev) {
 }
 // Joute : chaque coup de pioche qui touche (cavalier ou cheval) a sa killcam ; elle dure tant que le corps (ou le cheval) bouge encore
 function jouteKillcam(ev) {
-  if (!G || !G.allowInput() || round?.mode !== 'joute' || killcam?.crash || (killcam?.joute && killcam.t < 0.4)) return;
+  if (!killcamsOn() || !G || !G.allowInput() || round?.mode !== 'joute' || killcam?.crash || (killcam?.joute && killcam.t < 0.4)) return;
   const opp = round.duel?.find((r) => r.h.index === (ev.to ?? ev.horseOf)); if (!opp) return;
   killcam = { joute: true, victim: opp.h, horse: opp.horse, focusHorse: ev.zone === 'cheval', t: 0, dur: 7.5, minDur: 3.2, slow: 0.2, a0: camYaw + (Math.random() < 0.5 ? 1.3 : -1.3) };
   killcamLast = performance.now() / 1000; snd.legend?.();
 }
 function maybeKillcam(ev) {
   // uniquement un coup de poing donné ou reçu par le joueur, assez fort pour que son score s'affiche en rouge
-  if (!G || !G.allowInput() || killcam || ev.projectile || ev.kick || ev.obj || ev.joute) return;   // (joute : voir jouteKillcam)
+  if (!killcamsOn() || !G || !G.allowInput() || killcam || ev.projectile || ev.kick || ev.obj || ev.joute) return;   // (joute : voir jouteKillcam)
   const v = sim.humans[ev.to], a = sim.humans[ev.from];
   if (!v || (v !== player && a !== player) || (ev.score ?? Math.round(ev.J || 0)) < SCORE_RED) return;
   // (délai court : 1,5 s après la fin de la précédente - il faut toujours un coup assez fort, score rouge)
@@ -1745,8 +1788,8 @@ initTouch({
       else if (rec?.out) hint = 'Éliminé : tu suis la diligence';
       else { const pk = rec?.pk, armed = pk?.ph === 'prepa'; B.attack = { label: armed ? 'Relâche !' : 'Pioche', icon: 'fist', big: true, hot: armed }; hint = armed ? 'Garde le doigt : ça frappe tout seul à portée (ou relâche)' : 'Galope à hauteur de la diligence et maintiens Pioche'; } }
     else if (md === 'joute' && rec?.spectator) hint = 'Dans les tribunes : ton duel arrive';
-    else if (md === 'joute') { const pk = rec?.pk; const armed = pk?.ph === 'prepa' || pk?.ph === 'armé'; B.attack = { label: armed ? 'Armée !' : 'Pioche', icon: 'fist', big: true, hot: armed };
-      hint = round.joute?.phase === 'charge' ? (armed ? 'Pioche armée : le coup part tout seul au croisement' : 'Appuie sur Pioche avant le croisement') : round.joute?.msg || ''; }
+    else if (md === 'joute') { const pk = rec?.pk; const armed = pk?.ph === 'prepa' || pk?.ph === 'armé'; B.attack = { label: armed ? 'Tendue !' : 'Fourche', icon: 'fist', big: true, hot: armed };
+      hint = round.joute?.phase === 'charge' ? (armed ? 'Fourche tendue : vise et compense les secousses, l’estoc part au croisement' : 'Maintiens Fourche avant le croisement') : round.joute?.msg || ''; }
         else if (md === 'mine') { B.attack = { label: 'Baffe', icon: 'fist', off: !p.seat, hot: !!p.seat && round.players.some((o) => o.h !== p && o.h.seat && Math.hypot(...['x', 'y', 'z'].map((k) => o.h.parts.head.rb.translation()[k] - p.parts.head.rb.translation()[k])) < 1.5) };
       B.jump = { label: 'Frein', icon: 'brake' }; hint = round.t < round.mine.t0 ? 'Joystick vers le haut au départ : pousser' : 'Joystick : diriger · bas : freiner'; }
     else if (md === 'chairs') {

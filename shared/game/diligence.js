@@ -27,7 +27,12 @@ export const DILIGENCE_MODE = { id: 'diligence', name: 'Diligence infernale', du
   keys: { pc: 'Z/Q/S/D conduire · Cavalier : clic maintenu puis relâché = coup de pioche', touch: 'Joystick : conduire · Pioche : maintenir puis relâcher' },
   rules: ['Cavaliers gagnants : 2 roues perdues, caisse effondrée ou retournée, conducteur assommé, ou les 2 chevaux à terre.', 'Conducteur gagnant : il franchit l’arrivée, ou tous les cavaliers sont tombés de cheval.', 'Un cavalier qui tombe de son cheval est éliminé.'] };
 // chevaux : ceux de l'attelage (puissants, posés) et ceux des cavaliers (plus vifs que la diligence)
-export const TEAM_HORSE = { ...HORSE, gallop: 10.5, accel: 3.6, accelTop: 0.6, turnWalk: 1.4, turnGallop: 0.8, turnAcc: 4.5, turnSmooth: 8, grip: 1.1, fallTilt: 62, uprightK: 4600, uprightD: 680, crashDv: 8.5, crashV: 8, crashRam: 11, inputTau: 0.1, brake: 7, brakeRate: 10 };
+// Attelage (retours de test) : accélération plus franche (accel 3.6 → 5.8, gaz qui montent vite : throttleRate 9, jerk 10),
+// vitesse de croisière un peu plus haute, mais toujours de l'inertie une fois lancé (accelTop : on finit de prendre de la
+// vitesse plus doucement) ; direction plus lourde et progressive : rênes lissées 0.3 s, le virage s'installe lentement
+// (turnAcc 1.5, turnSmooth 2.6), et la vitesse de rotation est bornée par la vitesse réelle (rayon mini 7 m : plus de pivot sur place).
+export const TEAM_HORSE = { ...HORSE, gallop: 11.5, accel: 5.8, accelTop: 0.45, throttleRate: 9, jerk: 10, turnWalk: 1.0, turnGallop: 0.62, turnAcc: 1.5, turnSmooth: 2.6, turnRadius: 7, turnMinV: 1.2,
+  grip: 1.1, fallTilt: 62, uprightK: 4600, uprightD: 680, crashDv: 8.5, crashV: 8, crashRam: 11, inputTau: 0.3, brake: 7, brakeRate: 10 };
 export const RIDER_HORSE = { ...LASSO_HORSE, gallop: 13.3, accel: 6.4, crashDv: 6.8, crashV: 7 };
 // la diligence
 export const WAGON = { mass: 330, wheelMass: 28, rR: 0.56, rF: 0.47, k: 3200, c: 700, Fmax: 5200, draft: 2600, rollK: 9000, rollD: 1300, pitchK: 7000, pitchD: 1400, crashDv: 3.4, crashDmg: 24, landDv: 4.2, landDmg: 26, overT: 2.5 };
@@ -163,7 +168,8 @@ function wagonCrashes(round, sim, W, dt) {
 export const DIL_START_V = 7, DIL_ATTACK_T = 7;
 export function createDiligence(sim, R, round, players, rng, D, addPlayer) {
   const n = players.length, di = (round.mi || 0) % n;
-  const yaw0 = Math.atan2(runX(RUN.start + 1) - runX(RUN.start), 1), zW = RUN.start + 6, posW = { x: runX(zW), y: runY(zW) + 0.92, z: zW };
+  // cap de départ : la direction moyenne de la piste sur les 14 m devant l'attelage (pas la pente locale d'un point)
+  const zW = RUN.start + 6, yaw0 = Math.atan2(runX(zW + 18) - runX(zW + 4), 14), posW = { x: runX(zW), y: runY(zW) + 0.92, z: zW };
   const W = buildWagon(sim, posW, yaw0);
   // l'attelage : deux chevaux devant, côte à côte
   const fw = { x: Math.sin(yaw0), z: Math.cos(yaw0) }, rt = { x: fw.z, z: -fw.x };
@@ -449,7 +455,9 @@ function driverBot(h, sim, round, dt, rng, r) {
   const W = round.dil.W, ch = W.chassis, p = ch.rb.translation(), v = ch.rb.linvel(), sp = Math.hypot(v.x, v.z), inp = h.input, B = h.bot;
   if (!h.seat) { inp.getup = true; const b = W.bench.rb.translation(), t = h.parts.trunk.rb.translation(), d = Math.hypot(b.x - t.x, b.z - t.z); if (d > 1) { inp.x = (b.x - t.x) / d; inp.z = (b.z - t.z) / d; } inp.cart = {}; return; }
   if (globalThis.DUMB_DRIVER && h.seat) { const f = M.qrot(ch.rb.rotation(), { x: 0, y: 0, z: 1 }), tz = p.z + 12, tx = runX(tz) + globalThis.DUMB_DRIVER * Math.sign(Math.sin(sim.time * 0.15) || 1); let e = Math.atan2(tx - p.x, tz - p.z) - Math.atan2(f.x, f.z); e = Math.atan2(Math.sin(e), Math.cos(e)); inp.cart = { push: 1, brake: 0, steer: M.clamp(-e * 2, -1, 1) }; return; }   /* (test : conducteur qui frotte volontairement les parois) */
-  const look = 9 + sp * 1.1, zA = Math.min(RUN.finish + 20, p.z + look);
+  // (direction plus lourde : on anticipe davantage ; mais à l'approche du pont étroit, on regarde plus près pour s'aligner précisément)
+  const nearBridge = p.z > RAVINE.z - 40 && p.z < RAVINE.z + RAVINE.half + 2;
+  const look = nearBridge ? 7 + sp * 0.6 : 11 + sp * 1.35, zA = Math.min(RUN.finish + 20, p.z + look);
   let gx = runX(zA);
   // piliers : on passe à côté ; pont : bien au centre ; cavalier tout près : on se rabat dessus (un coup d'épaule)
   for (const pl of (sim.runRocks || []).filter((k) => k.pillar)) if (p.z > pl.z - 45 && p.z < pl.z + 4) { const c0 = runX(pl.z), sd = (B.pSide ??= (pl.x > c0 ? -1 : 1)), k = M.clamp((p.z - (pl.z - 45)) / 15, 0, 1), want = M.clamp(pl.x + sd * 4.4, c0 - runW(pl.z) + 2.6, c0 + runW(pl.z) - 2.6) - c0; gx = runX(zA) + want * k + (gx - runX(zA)) * (1 - k); B.pDone = pl.z; }   /* (on passe du côté le plus large, sans frôler la paroi) */
@@ -461,7 +469,7 @@ function driverBot(h, sim, round, dt, rng, r) {
   if (near && Math.abs(zA - RAVINE.z) > 20 && !(sim.runRocks || []).some((k) => k.pillar && k.z > p.z - 4 && k.z < p.z + 30) && rng() < 0.8) gx += M.clamp(near.q.x - p.x, -1.5, 1.5);
   gx = M.clamp(gx, runX(zA) - runW(zA) + 2.4, runX(zA) + runW(zA) - 2.4);
   const H = W.horses.find((x) => !x.neutral && !x.fallen) || W.horses[0], a = steerTo(H, gx, zA);
-  const bridge = Math.abs(p.z + 8 - RAVINE.z) < 16 && sp > 6.5;   // (pont étroit : on ralentit)
+  const bridge = p.z > RAVINE.z - 34 && p.z < RAVINE.z && sp > 6;   // (pont étroit : on ralentit tôt, on s'aligne, puis on passe)
   const sharp = (Math.abs(a) > 0.4 && sp > 7) || (Math.abs(a) > 0.25 && sp > 9.5) || bridge;
   inp.cart = { steer: M.clamp(a * 2.2, -1, 1), push: sharp ? 0 : 1, brake: sharp ? 0.6 : 0, lean: 0 };
 }

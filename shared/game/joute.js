@@ -12,14 +12,13 @@
 import * as M from '../sim/math.js';
 import { CFG, GROUP, groups } from '../sim/config.js';
 import { JOUTE } from '../sim/arenas.js';
-import { createHorse, stepHorse, shakeHorse, HORSE } from '../sim/horse.js';
+import { createHorse, stepHorse, shakeHorse, resetHorse, HORSE } from '../sim/horse.js';
 
-export const JOUTE_MODE = { id: 'joute', name: 'Joute à la pioche', duration: 240, card: 'Tournoi de duels à cheval', len: '≈ 2 min',
-  goal: 'Duels à cheval deux par deux, puis grande finale : désarçonne ton adversaire, ou frappe plus fort et plus juste que lui.',
-  brief: ['Z (↑) accélère, S (↓) freine, Q / D (← →) tourne : reste de ton côté de la lice.', 'Clic maintenu : la pioche se prépare (plus longtemps = plus fort). Vise haut pour le cavalier, bas pour le cheval.', 'Relâche au croisement : c’est le bon moment qui compte !'],
-  keys: { pc: 'Z / S accélérer, freiner · Q / D tourner · Clic maintenu puis relâché : pioche · souris : viser haut / bas', touch: 'Joystick : cheval · Pioche : maintenir puis relâcher · glisser : viser' },
+export const JOUTE_MODE = { id: 'joute', name: 'Joute à la fourche', duration: 240, card: 'Tournoi de duels à cheval', len: '≈ 2 min',
+  goal: 'Duels à cheval deux par deux, puis grande finale : désarçonne ton adversaire à la fourche, ou frappe plus fort et plus juste que lui.',
+  brief: ['Z (↑) accélère, S (↓) freine, Q / D (← →) tourne : reste de ton côté de la lice.', 'Clic maintenu : tu tends la fourche (plus stable, plus fort). La souris règle la hauteur des dents : haut le cavalier, bas le cheval.', 'Le cheval secoue la fourche à chaque foulée : compense, et l’estoc part au croisement !'],
+  keys: { pc: 'Z / S accélérer, freiner · Q / D tourner · Clic maintenu : tendre la fourche, relâché : estoc · souris : hauteur des dents · A / E : avant / côté', touch: 'Joystick : cheval · Fourche : maintenir puis relâcher · glisser : viser' },
   rules: ['Trois manches : on charge l’un vers l’autre, chacun de son côté de la lice.', 'Adversaire désarçonné (ou son cheval à terre) et toi en selle : manche gagnée.', 'Les deux en selle : le meilleur coup l’emporte (puissance, zone touchée, déséquilibre) ; trop proche ou rien de net : nul.', 'Les deux à terre : nul. Le plus de manches gagnées remporte la joute.'] };
-
 export const PICK = { len: 0.86, prepT: 0.8, strikeT: 0.34, recoverT: 0.5, mEff: 7.2, closeK: 0.22, minQ: 18,
   autoT: 0.24, autoMin: -0.12, hitPad: 0.2 };   // aide au coup : armé tôt, le coup part tout seul quand l'adversaire arrive (ttc ≤ autoT) ; zones de touche élargies (hitPad)
 const GRIP = { k: 1600, d: 60, fmax: 520, lose: 0.42, regrip: 1.4, holdGrip: 1500, holdFree: 820 };
@@ -36,12 +35,34 @@ export function mount(sim, rec) {
   h.respawn({ x: sp.x, y: sp.y - 0.9, z: sp.z }); h.setState('debout');
   h.sitOn(H.body, sim.world, sim.R); h.seat.t0 = null; rec.outAt = null; rec.grip = true; rec.gripHP = 1; rec.gripT = 0; rec.gripGrace = 0.8; rec.gripFar = 0; rec.wasSeated = true; rec.horseDownT = 0;
 }
+// (avant : on recopiait la pose du moment ; un cheval resté coincé, jambe tordue contre la lice, gardait cette pose tordue
+//  à chaque manche du tournoi, puisque les deux mêmes chevaux servent à tous les duels. On repart maintenant de la pose de repos.)
 export function placeHorse(H, pos, yaw) {
-  const T = H.body.rb, q0 = M.qaxis(0, 1, 0, yaw), p0 = T.translation(), qInv = M.qconj(T.rotation());
-  for (const o of Object.values(H.parts)) { const rb = o.rb, rel = M.qrot(qInv, M.vsub(rb.translation(), p0));
-    rb.setTranslation(M.vadd({ x: pos.x, y: pos.y + HORSE.bodyH, z: pos.z }, M.qrot(q0, rel)), true); rb.setRotation(M.qmul(q0, M.qmul(qInv, rb.rotation())), true);
-    rb.setLinvel({ x: 0, y: 0, z: 0 }, true); rb.setAngvel({ x: 0, y: 0, z: 0 }, true); }
-  Object.assign(H, { heading: yaw, yawRate: 0, vWant: 0, fallen: false, airT: 0, thrS: 0, steerS: 0, aF: 0, stagger: 0, bigHit: 0, crashed: false, _vh: null, _dvAcc: 0, _spH: 0, _vPrevDir: null }); H.body.seatYaw = yaw;
+  if (H.rest) resetHorse(H, { x: pos.x, y: pos.y || 0, z: pos.z }, yaw);
+  else { const T = H.body.rb, q0 = M.qaxis(0, 1, 0, yaw), p0 = T.translation(), qInv = M.qconj(T.rotation());
+    for (const o of Object.values(H.parts)) { const rb = o.rb, rel = M.qrot(qInv, M.vsub(rb.translation(), p0));
+      rb.setTranslation(M.vadd({ x: pos.x, y: pos.y + HORSE.bodyH, z: pos.z }, M.qrot(q0, rel)), true); rb.setRotation(M.qmul(q0, M.qmul(qInv, rb.rotation())), true);
+      rb.setLinvel({ x: 0, y: 0, z: 0 }, true); rb.setAngvel({ x: 0, y: 0, z: 0 }, true); }
+    Object.assign(H, { heading: yaw, yawRate: 0, vWant: 0, fallen: false, airT: 0, thrS: 0, steerS: 0, aF: 0, stagger: 0, bigHit: 0, crashed: false, _vh: null, _dvAcc: 0, _spH: 0, _vPrevDir: null }); H.body.seatYaw = yaw; }
+  H.noCrashUntil = 0;
+}
+// remettre un cavalier en état avant une nouvelle charge : bras arrachés rendus, arme reprise en main, corps tonique,
+// plus aucun verrou de déplacement ni collision coupée avec son cheval (rien ne doit persister d'une manche à l'autre)
+export function restoreRider(sim, r) {
+  const h = r.h;
+  if (h.lostArm && (h.lostArm.L || h.lostArm.R)) {
+    for (const sd of ['L', 'R']) { if (!h.lostArm[sd]) continue; h.arms[sd === 'L' ? ARM_L : ARM_R].lost = false;
+      for (const pn of ['uarm' + sd, 'farm' + sd, 'hand' + sd]) for (const c of h.parts[pn]?.colliders || []) c.setCollisionGroups(h.groups); }
+    sim.events.push({ type: 'armBack', who: h.index, sides: Object.keys(h.lostArm).filter((k) => h.lostArm[k]), t: sim.time });
+    h.lostArm = {};
+  }
+  if (r.pickLost && r.pick) { sim.removeProp(r.pick); r.pick = null; }
+  r.pickLost = false;
+  if (!r.spectator && !r.pick) r.pick = makeFork(sim, r);   // (joute : fourche)
+  for (const a of h.arms) a.override = null;
+  h.limpUntil = 0; h.muscle = 1; h.lockT = 0; h.frozen && sim.thaw?.(h);
+  if (r.horse) for (const c of r.horse.body.colliders) c.setCollisionGroups(groups(GROUP.STATIC, 0xffff));
+  r.apartT = 0; r.wasSeated = false;
 }
 // la pioche : un manche et un fer, tenus dans la main droite (corps qui suit la main, sans collision propre :
 // les coups sont calculés à partir de sa vraie trajectoire)
@@ -95,7 +116,7 @@ function startDuel(round, sim, k) {
   round.duel.forEach((r, s) => { const side = s ? 1 : -1, pos = { x: side * J.startX, y: 0, z: side * J.lane };
     Object.assign(r, { spectator: false, horse: round.horses[s], home: { pos, yaw: side > 0 ? -Math.PI / 2 : Math.PI / 2 }, side, lane: side * J.lane, pk: { ph: 'repos', t: 0, c: 0 }, rd: {} });
     r.horse.owner = r.h; r.h.lockT = 0; r.stats.won = 0; r.stats.duels++;
-    if (!r.pick) r.pick = makePick(sim, r);
+    restoreRider(sim, r);
     placeHorse(r.horse, pos, r.home.yaw); mount(sim, r); });
   Object.assign(JT, { duelIdx: k, phase: 'prep', t: 0, n: 0, results: [] });
   if (k > 0) sim.events.push({ type: 'jouteDuel', k, a: round.duel[0].h.index, b: round.duel[1].h.index, t: sim.time });
@@ -130,7 +151,7 @@ function jouteSubstep(round, sim, dt) {
     if (r.apartT > 0) { r.apartT -= dt; if (r.apartT <= 0 && !h.seat) for (const c of H.body.colliders) c.setCollisionGroups(groups(GROUP.STATIC, 0xffff)); }
     r.wasSeated = !!h.seat;
     // --- la pioche ---
-    stepPick(round, sim, r, dt);
+    if (r.pick?.fork) stepFork(round, sim, r, dt); else stepPick(round, sim, r, dt);
   }
   // chevaux qui se rentrent dedans : choc physique (les corps se cognent déjà ; au-delà d'une certaine vitesse, ils titubent ou tombent)
   const [A, B] = round.duel; if (A && B) { const pa = A.horse.body.rb.translation(), pb = B.horse.body.rb.translation(), d = M.vsub(pb, pa), dl = Math.hypot(d.x, d.z);
@@ -154,7 +175,7 @@ function stepPick(round, sim, r, dt) {
   if (P.ph === 'armé' && JT.phase !== 'charge') { P.ph = 'repos'; P.t = 0; }
   if ((P.ph === 'prepa' || P.ph === 'armé') && inWin && P.t > 0.12) { P.ph = 'prepa'; want0 = false; }
   if (P.ph === 'prepa') { if (!(want && want0) && P.t > 0.12) { P.ph = 'frappe'; P.t = 0; P.hit = false; P.aimH = aimH; P.tgt = seekTarget(round, r, aimH); P.ttc0 = r.ttc < 1.5 ? r.ttc : 0.06; sim.events.push({ type: 'pickSwing', who: h.index, c: P.c, t: sim.time, ttc: r.ttc }); P.minD = null; } }
-  if (P.ph === 'frappe' && P.t > PICK.strikeT) { P.ph = 'retour'; P.t = 0; { const sh = h.jointWorld(h.arms[ARM_R].shoulder), hd = pickPoint(r.pick, -PICK.len + 0.03, 0.06), tg = P.tgt ? P.tgt.part.rb.translation() : sh, a = M.vsub(hd, sh), b = M.vsub(tg, sh);
+  if (P.ph === 'frappe' && P.t > PICK.strikeT) { P.ph = 'retour'; P.t = 0; { const sh = h.jointWorld(h.arms[ARM_R].shoulder), hd = headOf(r.pick), tg = P.tgt ? P.tgt.part.rb.translation() : sh, a = M.vsub(hd, sh), b = M.vsub(tg, sh);
       const oz = round.duel.find((x) => x !== r)?.horse.body.rb.translation().z ?? 0;
       sim.events.push({ type: 'pickEnd', who: h.index, minD: P.minD, hit: P.hit, reach: M.vlen(a), tdist: M.vlen(b), ang: Math.acos(M.clamp(M.vdot(a, b) / (M.vlen(a) * M.vlen(b) || 1), -1, 1)) * 57.3, lat: Math.abs(r.horse.body.rb.translation().z - oz), t: sim.time }); } }
   if (P.ph === 'retour' && P.t > PICK.recoverT) { P.ph = 'repos'; P.t = 0; }
@@ -166,13 +187,91 @@ function stepPick(round, sim, r, dt) {
     let dirW = tg ? M.vsub(tg, sh) : M.qrot(qC, { x: s * 0.8, y: -0.25 + 0.45 * P.aimH, z: 0.5 });
     const dirL = vnorm(M.qrot(M.qconj(qC), dirW));
     armR.override = { dir: dirL, el: 0.08, g: 3.2 + 2 * P.c };
-    if (P.tgt) { const hd = pickPoint(r.pick, -PICK.len + 0.03, 0.06); P.minD = Math.min(P.minD ?? 9, M.vlen(M.vsub(hd, P.tgt.part.rb.translation()))); }
+    if (P.tgt) { const hd = headOf(r.pick); P.minD = Math.min(P.minD ?? 9, M.vlen(M.vsub(hd, P.tgt.part.rb.translation()))); }
     if (!P.hit && P.t > 0.03) checkPickHit(round, sim, r, dt);
   } else if (P.ph === 'retour') armR.override = { dir: vnorm({ x: s * 0.6, y: -0.35, z: 0.55 }), el: 0.6, g: 1.2 };
   else armR.override = { dir: vnorm({ x: s * 0.45, y: -0.45, z: 0.55 }), el: 0.95, g: 1.1 };   // au repos : pioche tenue de côté, fer vers l'avant
-  r.pickPrev = { head: pickPoint(o, -PICK.len + 0.03, 0.06), t: sim.time };
+  r.pickPrev = { head: headOf(o), t: sim.time };
 }
 export const pickPoint = (o, y, z) => M.vadd(o.rb.translation(), M.qrot(o.rb.rotation(), { x: 0, y, z }));
+const headOf = (o) => pickPoint(o, o.headY ?? -PICK.len + 0.03, o.headZ ?? 0.06);   // (fer de la pioche, ou pointe des dents de la fourche)
+
+// ---------- la fourche (joute seulement) : longue, tenue couchée comme une lance ----------
+// Le joueur règle la TENSION (maintenir : le bras se raidit, la fourche se stabilise et le coup sera plus fort) et la DIRECTION
+// (souris haut / bas : hauteur des dents ; A / E : plus en avant ou plus sur le côté). Le cheval, lui, secoue tout : chaque foulée,
+// chaque écart fait ballotter la pointe (ressort amorti excité par les secousses réelles du tronc). Au joueur de compenser.
+// L'aide est faible : un léger aimant seulement si la pointe passe déjà près d'une cible.
+export const FORK = { len: 1.55, back: 0.35, tine: 0.32, closeK: 0.3,
+  swayK: 140, swayKt: 220, swayV: 1.0, swayP: 1.0, swayL: 0.8, swayTens: 0.55, swayMax: 0.42,   // ballant : raideur sans / avec tension (proche de la cadence du galop : ça fouette), excitation (vitesse verticale, tangage, roulis + lacet), part retirée par la tension, débattement max (rad)
+  assist: 0.12, assistK: 0.3, botComp: 0.7, hitPad: 0.04, rideMargin: 0.02 };   // hitPad : marge des zones de touche (la pioche avait 0.2 : la fourche, plus longue, demande d'être juste)                             // aimant (cône en rad, part de correction), compensation des IA
+export function makeFork(sim, rec) {
+  const p = rec.h.parts.chest.rb.translation(), L = FORK.len, hl = (L + FORK.back) / 2;
+  const cols = [{ shape: 'cyl', size: [hl, 0.02], off: [0, FORK.back - hl, 0], color: 0x9a7448 },   // manche (dépasse un peu derrière la main)
+    { shape: 'box', size: [0.13, 0.022, 0.022], off: [0, -L + FORK.tine, 0], color: 0x4e4c48 },   // traverse
+    { shape: 'cyl', size: [0.06, 0.03], off: [0, -L + FORK.tine + 0.07, 0], color: 0x4e4c48 }];   // douille
+  for (const x of [-1, -1 / 3, 1 / 3, 1]) cols.push({ shape: 'cyl', size: [FORK.tine / 2, 0.009], off: [x * 0.12, -L + FORK.tine / 2, 0], color: 0x9a9894 });   // 4 dents
+  const o = sim.addBody({ kind: 'pioche', pos: { x: p.x, y: p.y, z: p.z }, mass: 2.2, cols });
+  o.rb.setBodyType(sim.R.RigidBodyType.KinematicPositionBased, true); o.noGrab = true; o.joutePick = true; o.fork = true; o.headY = -L; o.headZ = 0;
+  for (const c of o.colliders) c.setCollisionGroups(groups(GROUP.BALL, 0));
+  return o;
+}
+function stepFork(round, sim, r, dt) {
+  const h = r.h, armR = h.arms[ARM_R], o = r.pick, P = r.pk, JT = round.joute;
+  if (r.pickLost || armR.lost) { armR.override = null; P.ph = 'repos'; return; }
+  o.rb.setNextKinematicTranslation(sim.handPos(armR)); o.rb.setNextKinematicRotation(armR.hand.rb.rotation());
+  if (!h.seat || h.state === 'au sol') { armR.override = null; P.ph = 'repos'; P.t = 0; P.sw = null; return; }
+  const want0 = !!h.input.pick && JT.phase === 'charge', ci = h.input.cart || {}, s = armR.s, qC = h.parts.chest.rb.rotation();
+  P.t += dt;
+  // --- tension : monte tant qu'on maintient, retombe doucement sinon ---
+  if (P.ph === 'repos' && want0) { P.ph = 'prepa'; P.t = 0; }
+  if (P.ph === 'prepa' || P.ph === 'armé') P.c = Math.min(1, (P.c || 0) + dt / PICK.prepT); else if (P.ph === 'repos') P.c = Math.max(0, (P.c || 0) - dt * 0.8);
+  // --- ballant : les secousses du cheval (vertical, lacet) font battre la pointe ; la tension raidit le bras ---
+  // (la pointe est tirée vers une position « secouée » qui dépend des mouvements réels du tronc ; un ressort peu amorti, réglé près de
+  //  la cadence du galop, la fait fouetter. La tension raidit le ressort, l'amortit, et retire une part des secousses.)
+  const T = r.horse.body.rb, tv = T.linvel(), tw = T.angvel(), tq = T.rotation(), sw = P.sw || (P.sw = { x: 0, vx: 0, y: 0, vy: 0 });
+  const fwd = M.qrot(tq, { x: 0, y: 0, z: 1 }), rgt = M.qrot(tq, { x: 1, y: 0, z: 0 }), pitchR = M.vdot(tw, rgt), rollR = M.vdot(tw, fwd), c = P.c || 0, keep = 1 - FORK.swayTens * c;
+  const yT = -(FORK.swayV * tv.y + FORK.swayP * pitchR) * keep, xT = (FORK.swayL * (rollR + tw.y)) * keep;
+  const k = FORK.swayK + FORK.swayKt * c, cd = 2 * (0.18 + 0.3 * c) * Math.sqrt(k);
+  sw.vy += (k * (yT - sw.y) - cd * sw.vy) * dt; sw.y = M.clamp(sw.y + sw.vy * dt, -FORK.swayMax, FORK.swayMax);
+  sw.vx += (k * (xT - sw.x) - cd * sw.vx) * dt; sw.x = M.clamp(sw.x + sw.vx * dt, -FORK.swayMax, FORK.swayMax);
+  // --- direction voulue (repère du buste) ---
+  let dirL;
+  const tgt = seekTarget(round, r, M.clamp((h.input.aimPitch || 0) * 2.2, -1, 1));
+  if (h.bot && tgt) {   // IA : vise là où passera la cible et compense une partie du ballant (selon son adresse)
+    const tp = targetPoint(tgt, r, M.clamp(r.ttc, 0, 0.6)), sh = h.jointWorld(armR.shoulder);
+    dirL = vnorm(M.qrot(M.qconj(qC), M.vsub(tp, sh))); const comp = h.bot.forkComp ?? FORK.botComp;
+    dirL = vnorm({ x: dirL.x - sw.x * comp * s, y: dirL.y - sw.y * comp, z: dirL.z });
+  } else {
+    const aimH = M.clamp((h.input.aimPitch || 0) * 2.2, -1, 1), side = M.clamp(ci.lean || 0, -1, 1);
+    // (souris au repos, caméra recentrée : visée ≈ buste adverse au croisement ; plus haut = tête, plus bas = encolure du cheval)
+    // (≈ 45° vers le couloir d'en face : avec ~2.2 m d'allonge, les dents balaient le couloir adverse au croisement ; A / E : plus en avant / plus de côté)
+    dirL = vnorm({ x: s * (0.7 + 0.2 * side), y: 0.08 + 0.38 * aimH, z: 0.72 - 0.2 * side });
+  }
+  let dirS = vnorm({ x: dirL.x + sw.x * s, y: dirL.y + sw.y, z: dirL.z });
+  // léger aimant : seulement si la pointe passe déjà près de la cible (joueur ; les IA visent déjà)
+  if (!h.bot && tgt && (P.ph === 'frappe' || P.ph === 'prepa' || P.ph === 'armé')) {
+    const sh = h.jointWorld(armR.shoulder), tl = vnorm(M.qrot(M.qconj(qC), M.vsub(targetPoint(tgt, r, M.clamp(r.ttc, 0, 0.4)), sh)));
+    const ang = Math.acos(M.clamp(M.vdot(tl, dirS), -1, 1));
+    if (ang < FORK.assist) { const a = FORK.assistK * (1 - ang / FORK.assist); dirS = vnorm(M.vadd(M.vscale(dirS, 1 - a), M.vscale(tl, a))); }
+  }
+  P.swing = { x: sw.x, y: sw.y };   // (pour l'affichage)
+  // --- phases : couchée (tension), coup d'estoc au relâcher (le coup part seul au croisement si on a armé tôt) ---
+  const inWin = r.ttc <= PICK.autoT && r.ttc > PICK.autoMin, early = r.ttc > PICK.autoT && r.ttc < 6;
+  if (P.ph === 'prepa' && !want0 && P.t > 0.12 && early) P.ph = 'armé';
+  if (P.ph === 'armé' && JT.phase !== 'charge') { P.ph = 'repos'; P.t = 0; }
+  const go = (P.ph === 'prepa' && !want0 && P.t > 0.12) || ((P.ph === 'prepa' || P.ph === 'armé') && inWin && P.t > 0.12);
+  if (go) { P.ph = 'frappe'; P.t = 0; P.hit = false; P.tgt = tgt; P.minD = null; sim.events.push({ type: 'pickSwing', who: h.index, c: P.c, t: sim.time, ttc: r.ttc }); }
+  if (P.ph === 'frappe' && P.t > PICK.strikeT) { P.ph = 'retour'; P.t = 0; sim.events.push({ type: 'pickEnd', who: h.index, minD: P.minD, hit: P.hit, t: sim.time }); }
+  if (P.ph === 'retour' && P.t > PICK.recoverT) { P.ph = 'repos'; P.t = 0; P.c = 0; }
+  if (P.ph === 'prepa' || P.ph === 'armé') armR.override = { dir: dirS, el: 0.6 - 0.15 * P.c, g: 1.5 + 1.3 * P.c };   // couchée, bras replié : prête
+  else if (P.ph === 'frappe') {   // estoc : le bras se détend d'un coup dans la direction tenue (on peut encore corriger)
+    armR.override = { dir: dirS, el: 0.04, g: 3.4 + 2 * P.c };
+    if (P.tgt) P.minD = Math.min(P.minD ?? 9, M.vlen(M.vsub(headOf(o), P.tgt.part.rb.translation())));
+    if (!P.hit && P.t > 0.03) checkPickHit(round, sim, r, dt);
+  } else if (P.ph === 'retour') armR.override = { dir: vnorm({ x: s * 0.4, y: -0.1, z: 0.8 }), el: 0.7, g: 1.2 };
+  else armR.override = { dir: vnorm({ x: dirS.x * 0.5 + s * 0.15, y: -0.25 + sw.y * 0.6, z: 0.8 }), el: 0.85, g: 1.0 };   // au repos : tenue basse, pointe en avant (elle ballotte aussi)
+  r.pickPrev = { head: headOf(o), t: sim.time };
+}
 // cible du coup : le cavalier adverse (haut : tête / buste) ou son cheval (bas : encolure / tronc)
 function seekTarget(round, r, aimH) {
   const opp = round.duel.find((x) => x !== r); if (!opp) return null;
@@ -184,7 +283,8 @@ function seekTarget(round, r, aimH) {
 const targetPoint = (T, r, lead = 0.06) => { const p = T.part.rb.translation(), v = T.part.rb.linvel(), my = r ? r.h.parts.chest.rb.linvel() : { x: 0, y: 0, z: 0 }; return { x: p.x + (v.x - my.x) * lead, y: p.y + (v.y - my.y) * lead * 0.5, z: p.z + (v.z - my.z) * lead }; };   // (visée en mouvement relatif : là où sera la cible au contact)
 // le fer touche-t-il quelque chose ? (distance aux parties du cavalier et du cheval adverses)
 function checkPickHit(round, sim, r, dt) {
-  const o = r.pick, P = r.pk, pts = [pickPoint(o, -PICK.len + 0.03, 0.06), pickPoint(o, -PICK.len + 0.03, 0.34), pickPoint(o, -PICK.len + 0.03, -0.17), pickPoint(o, -PICK.len * 0.7, 0), pickPoint(o, -PICK.len * 0.45, 0)];
+  const o = r.pick, P = r.pk, pad = o.fork ? FORK.hitPad : PICK.hitPad, pts = o.fork ? [headOf(o), pickPoint(o, -FORK.len + FORK.tine * 0.5, 0), pickPoint(o, -FORK.len + FORK.tine, 0)]   // (fourche : seules les dents piquent, pas le manche)
+    : [pickPoint(o, -PICK.len + 0.03, 0.06), pickPoint(o, -PICK.len + 0.03, 0.34), pickPoint(o, -PICK.len + 0.03, -0.17), pickPoint(o, -PICK.len * 0.7, 0), pickPoint(o, -PICK.len * 0.45, 0)];
   // (balayage : le fer va très vite, on teste aussi les positions intermédiaires depuis l'image précédente, pour ne pas « traverser » la cible)
   const prev = r.pickPrev?.head; if (prev) for (const f of [0.25, 0.5, 0.75]) pts.push(M.vadd(prev, M.vscale(M.vsub(pts[0], prev), f)));
   for (const opp of round.duel) { if (opp === r) continue;
@@ -194,8 +294,8 @@ function checkPickHit(round, sim, r, dt) {
     for (const [zone, part, rad] of zones) {
       for (const pt of pts) {
         let inside;
-        if (rad > 0) inside = M.vlen(M.vsub(pt, part.rb.translation())) < rad + 0.12 + PICK.hitPad;
-        else { const l = M.qrot(M.qconj(part.rb.rotation()), M.vsub(pt, part.rb.translation())); inside = Math.abs(l.x) < 0.36 + PICK.hitPad && Math.abs(l.y) < 0.36 + PICK.hitPad && Math.abs(l.z) < 0.95; }
+        if (rad > 0) inside = M.vlen(M.vsub(pt, part.rb.translation())) < rad + (o.fork ? FORK.rideMargin : 0.12) + pad;
+        else { const l = M.qrot(M.qconj(part.rb.rotation()), M.vsub(pt, part.rb.translation())); inside = Math.abs(l.x) < 0.36 + pad && Math.abs(l.y) < 0.36 + pad && Math.abs(l.z) < 0.95; }
         if (!inside) continue;
         applyPickHit(round, sim, r, opp, zone, part, pt, dt); P.hit = true; return;
       }
@@ -203,10 +303,10 @@ function checkPickHit(round, sim, r, dt) {
   }
 }
 function applyPickHit(round, sim, r, opp, zone, part, pt, dt) {
-  const P = r.pk, head = pickPoint(r.pick, -PICK.len + 0.03, 0.06), prev = r.pickPrev?.head || head;
+  const P = r.pk, head = headOf(r.pick), prev = r.pickPrev?.head || head;
   const vP = M.vscale(M.vsub(head, prev), 1 / dt), vC = r.h.parts.chest.rb.linvel(), swing = Math.min(18, M.vlen(M.vsub(vP, vC)));
   const vh = r.horse.body.rb.linvel(), vo = opp.horse.body.rb.linvel(), close = Math.hypot(vh.x - vo.x, vh.z - vo.z);
-  const J = PICK.mEff * (swing * (0.45 + 0.75 * P.c) + PICK.closeK * close), rel = M.vsub(vP, part.rb.linvel()), rl = M.vlen(rel) || 1;
+  const J = PICK.mEff * (swing * (0.45 + 0.75 * P.c) + (r.pick.fork ? FORK.closeK : PICK.closeK) * close), rel = M.vsub(vP, part.rb.linvel()), rl = M.vlen(rel) || 1;
   const dir = vnorm({ x: rel.x / rl, y: rel.y / rl * 0.4, z: rel.z / rl });
   const q = J * ZONE_K[zone];
   const rd = r.rd || (r.rd = {}), od = opp.rd || (opp.rd = {});
@@ -270,7 +370,8 @@ function jouteSteer(r, user) {
   const vk = M.clamp((H.speed || 0) / HORSE.gallop, 0, 1), u = Math.abs(user) > 0.06 ? user * (STEER.userK + (STEER.userKFast - STEER.userK) * vk) : 0;
   let st = u ? u + assist * 0.3 : assist;
   // trop près de la lice : on s'en écarte (plus on la frôle, plus fort)
-  const gap = Math.abs(p.z); if (gap < STEER.liceGap && Math.abs(p.x) < JOUTE.lice + 1) st += (STEER.liceGap - gap) * STEER.liceK * Math.sign(p.z || r.lane) * dir;
+  // (sur toute la longueur : la lice est prolongée jusqu'aux départs ; on pousse toujours vers SON couloir, jamais vers celui d'en face)
+  const gap = Math.abs(p.z); if (gap < STEER.liceGap && Math.abs(p.x) < JOUTE.half + 2) st += (STEER.liceGap - gap) * STEER.liceK * Math.sign(r.lane || p.z) * dir;
   return M.clamp(st, -1, 1);
 }
 // ---------- règles : manches, résultats ----------
@@ -294,9 +395,11 @@ export function tickJoute(round, sim, dt, rng) {
       const gap = (pb.x - pa.x) * Math.sign(-r.side), close = (va.x - vb.x) * Math.sign(-r.side); r.ttc = gap > -0.5 && close > 0.5 ? gap / close : 99; }
   }
   if (JT.phase === 'prep') {
-    if (JT.t < 0.05) for (const r of round.duel) { placeHorse(r.horse, r.home.pos, r.home.yaw); mount(sim, r); r.rd = {}; r.pk = { ph: 'repos', t: 0, c: 0 }; if (r.h.bot) Object.assign(r.h.bot, { struck: false, aimHigh: rng() < 0.7, lead: 0.24 + (rng() - 0.5) * 0.14, prepAt: 0.5 + rng() * 1.0 }); }
+    if (JT.t < 0.05) for (const r of round.duel) { if (r.h.seat) r.h.standUp(); restoreRider(sim, r); placeHorse(r.horse, r.home.pos, r.home.yaw); mount(sim, r); r.rd = {}; r.pk = { ph: 'repos', t: 0, c: 0 }; if (r.h.bot) Object.assign(r.h.bot, { struck: false, aimHigh: rng() < 0.7, lead: 0.24 + (rng() - 0.5) * 0.14, prepAt: 0.5 + rng() * 1.0 }); }
     JT.msg = `${JT.final ? 'GRANDE FINALE · ' : JT.pairs.length > 1 ? `Duel ${JT.duelIdx + 1} / ${JT.pairs.length} · ` : ''}Charge ${JT.n + 1} / ${JT.maxCharges} · ${JT.t < 1.2 ? 'En place…' : JT.t < 2.2 ? 'Prêts…' : 'Chargez !'}`;
-    if (JT.t > 2.6) { JT.phase = 'charge'; JT.t = 0; JT.sign0 = Math.sign(A.horse.body.rb.translation().x - B.horse.body.rb.translation().x); JT.crossT = null; JT.msg = 'Chargez !'; sim.events.push({ type: 'jouteGo', t: sim.time }); }
+    if (JT.t > 2.6) { JT.phase = 'charge'; JT.t = 0; JT.sign0 = Math.sign(A.horse.body.rb.translation().x - B.horse.body.rb.translation().x); JT.crossT = null; JT.msg = 'Chargez !'; sim.events.push({ type: 'jouteGo', t: sim.time });
+      // les deux chevaux se cabrent au signal, puis s'élancent (cabrage physique : horse.js, Hs.rear)
+      for (const r of round.duel) if (r.horse && !r.horse.fallen) r.horse.rearReq = true; }
   } else if (JT.phase === 'charge') {
     const dx = A.horse.body.rb.translation().x - B.horse.body.rb.translation().x;
     if (JT.crossT == null && Math.sign(dx) !== JT.sign0) JT.crossT = JT.t;

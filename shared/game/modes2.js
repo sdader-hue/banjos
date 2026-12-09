@@ -20,11 +20,11 @@ export const MODES2 = {
     brief: ['Tourne autour des chaises tant que les banjos jouent.', 'Musique coupée : assieds-toi et tiens 2 s pour valider ta place.', 'Tant qu’elle n’est pas validée, on peut te déloger (et toi aussi) !'],
     keys: { pc: 'ZQSD bouger · Maj courir · Clic ou E : s’asseoir (près d’une chaise prise : pousser l’occupant ; maintenir : s’accrocher)', touch: 'Joystick : bouger · S’asseoir (prise : pousser · maintenir : s’accrocher)' },
     rules: ['Pas de coups : on se bouscule pour prendre la place.', 'Une chaise de moins que de joueurs ; le dernier en lice gagne.'] },
-  quilles: { id: 'quilles', name: 'Quilles humaines', turn: 120, card: 'Esquive les tonneaux, touche le lanceur', len: '2 × 2 min',
-    goal: 'Les quilles traversent la piste jusqu’au lanceur ; le lanceur les renverse à coups de tonneaux.',
-    brief: ['Quilles : remonte la pente et touche le lanceur : la première qui le touche gagne la manche, tout de suite.', 'Renversé jusqu’en bas ? Retour au départ, et on repart.', 'Lanceur : vise, charge, relâche ; tiens 2 min sans être touché. Au 2e tour, un autre lanceur.'],
+  quilles: { id: 'quilles', name: 'Quilles humaines', turn: 120, card: 'Esquive les tonneaux, franchis la ligne d’arrivée', len: '2 × 2 min',
+    goal: 'Les quilles remontent la piste jusqu’à la ligne d’arrivée ; le lanceur les renverse à coups de tonneaux.',
+    brief: ['Quilles : remonte la pente et franchis la ligne d’arrivée (damier) : la première arrivée gagne la manche, tout de suite.', 'Renversé jusqu’en bas ? Retour au départ, et on repart.', 'Lanceur : vise, charge, relâche ; tiens 2 min sans qu’une quille passe la ligne. Au 2e tour, un autre lanceur.'],
     keys: { pc: 'Quille : ZQSD, Maj courir, Espace sauter · Lanceur : Q / D se décaler, clic gauche maintenu puis relâché pour pousser, clic droit soulever', touch: 'Quille : joystick, Courir, Saut · Lanceur : Prendre, puis maintenir Lancer et glisser pour viser' },
-    rules: ['La première quille qui touche le lanceur gagne : la manche s’arrête aussitôt. Personne en 2 min : le lanceur gagne.', 'Les tonneaux ne sont jamais dirigés automatiquement.'] },
+    rules: ['La première quille qui franchit la ligne d’arrivée gagne : la manche s’arrête aussitôt. Personne en 2 min : le lanceur gagne.', 'Les tonneaux ne sont jamais dirigés automatiquement.'] },
   parkour: { id: 'parkour', name: 'Parcours sur les toits', duration: 3000, card: 'Chacun son tour, 3 essais', len: '~1 min / essai',
     goal: 'Traverse les toits de la ville le plus vite possible, sans tomber.',
     brief: ['Trois essais chacun, au chrono (75 s max) : une chute met fin à l’essai, le suivant repart du début.', 'Planches en balancier, saut entre toits, passerelle à bascule, puis barres et fils, et le saut dans la paille.', 'Barre ou fil : saute et MAINTIENS S’agripper, balance-toi, relâche vers l’avant.'],
@@ -359,9 +359,10 @@ export function tickQuilles(round, sim, dt, rng) {
     if (c.z < BOWL.returnZ && sim.time - (h.lastHitT || -9) > 0.8 && Math.hypot(h.parts.trunk.rb.linvel().x, h.parts.trunk.rb.linvel().z) < 2.5 && !round.barrels.some((o) => o.rolled && flat(o.rb.translation(), c) < 1.4)) {
       const x = laneX(BOWL.startZ) + (rng() - 0.5) * 3; h.heading = 0; h.respawn({ x, y: bowlY(x, BOWL.startZ) + 0.02, z: BOWL.startZ }); h.lockT = sim.time + 0.7; r.stats.returns = (r.stats.returns || 0) + 1;
       sim.events.push({ type: 'pkReturn', who: h.index, t: sim.time }); }
-    // a touché le lanceur : vraie proximité (buste contre buste, même hauteur), pas seulement l'entrée dans sa zone
-    // la première quille qui touche le lanceur gagne la manche, tout de suite : on arrête le jeu et on passe aux scores
-    if (!round.over && !r.backAt && flat(c, tp) < 0.72 && Math.abs(c.y - tp.y) < 0.7) { r.stats.reached = (r.stats.reached || 0) + 1; round.reaches = (round.reaches || 0) + 1; round.reachedBy = r.name; round.firstReachT ??= round.t;
+    // ligne d'arrivée franchie (buste ou bassin au-delà de BOWL.finishZ, au pied de l'estrade) : la première quille qui
+    // la passe gagne la manche, tout de suite (plus besoin de toucher le lanceur) ; on arrête le jeu et on passe aux scores
+    const pz = Math.max(c.z, h.parts.trunk.rb.translation().z);
+    if (!round.over && !r.backAt && pz >= BOWL.finishZ) { r.stats.reached = (r.stats.reached || 0) + 1; round.reaches = (round.reaches || 0) + 1; round.reachedBy = r.name; round.firstReachT ??= round.t;
       round.log.push({ t: round.t, type: 'reach', who: r.name }); sim.events.push({ type: 'reach', who: h.index, t: sim.time });
       r.stats.won = 1; round.winnerPid = r.pid; round.instantEnd = true; endQuilles(round, sim, 'quilles'); return; }
     if (r.backAt && round.t > r.backAt) { r.backAt = null; const x = laneX(BOWL.startZ) + (rng() - 0.5) * 3; h.heading = 0; h.respawn({ x, y: bowlY(x, BOWL.startZ) + 0.02, z: BOWL.startZ }); h.lockT = sim.time + 0.7; }

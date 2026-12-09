@@ -75,7 +75,7 @@ export function roundSummary(round) {
 // entrées d'un joueur : seules les commandes connues, bornées (le serveur ne fait confiance à rien d'autre)
 const B = (x) => !!x, N = (x, a, b) => (Number.isFinite(x) ? Math.max(a, Math.min(b, x)) : 0);
 export function cleanInput(i = {}) {
-  return { x: N(i.x, -1, 1), z: N(i.z, -1, 1), lat: i.lat == null ? undefined : N(i.lat, -1, 1), aimYaw: i.aimYaw == null ? null : N(i.aimYaw, -10, 10), aimPitch: N(i.aimPitch, -2, 2), throwPitch: i.throwPitch == null ? undefined : N(i.throwPitch, -2, 2), attack: B(i.attack), attackSeq: N(i.attackSeq, 0, 1e9) | 0, grab: B(i.grab), kick: B(i.kick), jump: B(i.jump),
+  return { x: N(i.x, -1, 1), z: N(i.z, -1, 1), lat: i.lat == null ? undefined : N(i.lat, -1, 1), aimYaw: i.aimYaw == null ? null : N(i.aimYaw, -10, 10), aimPitch: N(i.aimPitch, -2, 2), throwPitch: i.throwPitch == null ? undefined : N(i.throwPitch, -2, 2), aimPoint: i.aimPoint && typeof i.aimPoint === 'object' ? { x: N(i.aimPoint.x, -1000, 1000), y: N(i.aimPoint.y, -1000, 1000), z: N(i.aimPoint.z, -1000, 1000) } : null, attack: B(i.attack), attackSeq: N(i.attackSeq, 0, 1e9) | 0, grab: B(i.grab), kick: B(i.kick), jump: B(i.jump),
     sprint: B(i.sprint), drink: B(i.drink), push: B(i.push), getup: B(i.getup), pick: B(i.pick), pickThrow: B(i.pickThrow), lasso: B(i.lasso), rope: B(i.rope), tugSeq: N(i.tugSeq, 0, 1e9) | 0, cart: i.cart && typeof i.cart === 'object' ? { steer: N(i.cart.steer, -1, 1), push: N(i.cart.push, 0, 1), brake: N(i.cart.brake, 0, 1), lean: N(i.cart.lean, -1, 1) } : undefined, slapL: false, slapR: false,
     shove: i.shove && typeof i.shove === 'object' ? { x: N(i.shove.x, -5, 5), z: N(i.shove.z, -5, 5), amp: N(i.shove.amp, 0, 1.5), speed: N(i.shove.speed, 0, 1.5) } : null };
 }

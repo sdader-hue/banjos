@@ -1062,8 +1062,10 @@ export class Humanoid {
     if (C.joint) C.joint.setAnchor1(C.anchor);
     if (C.phase === 'throw' && C.t >= CFG.throw2Time * 0.8 && !C.released) {
       C.released = true;
-      const sp = CFG.throw2Speed * (0.35 + 0.65 * C.c) / Math.pow(Math.max(1, C.obj.mass), CFG.throw2MassExp);
-      const vel = this.throwVel(sp, C.yaw ?? this.heading, CFG.throw2Loft);
+      const mk = Math.pow(Math.max(1, C.obj.mass), CFG.throw2MassExp), sp = CFG.throw2Speed * (0.35 + 0.65 * C.c) / mk;
+      // visée au réticule : départ = centre de masse réel du meuble à l'instant du lâcher (au-dessus de la tête, en avant)
+      const rb = C.obj.rb, from = rb.worldCom ? rb.worldCom() : rb.translation();
+      const vel = this.aimedVel(from, sp, CFG.throw2Speed * 1.1 / mk, rb.linearDamping()) || this.throwVel(sp, C.yaw ?? this.heading, CFG.throw2Loft);
       this.releaseReq = { carry: true, vel, c: C.c };
     }
     // bras : chaque main va sur un côté de l'objet
@@ -1398,7 +1400,8 @@ export class Humanoid {
       let vel = null;
       const fy = this.foeYaw();
       // PNJ : visée automatique sur l'adversaire ; joueur : on lance là où regarde la caméra (direction ET hauteur)
-      if (this.aimAssist !== false && this.foe && this.foe.dist < CFG.autoAimRange && this.angTo(fy) < CFG.autoAimCone) vel = ballistic(hp, this.foe.chest, this.foe.vel, sp, CFG.gravity);
+      if (this.input.aimPoint) { const rb = arm.hold.obj.rb; vel = this.aimedVel(rb.worldCom ? rb.worldCom() : rb.translation(), sp, CFG.throwSpeed * 1.25, rb.linearDamping()); }   // (souris : là où est le réticule)
+      else if (this.aimAssist !== false && this.foe && this.foe.dist < CFG.autoAimRange && this.angTo(fy) < CFG.autoAimCone) vel = ballistic(hp, this.foe.chest, this.foe.vel, sp, CFG.gravity);
       if (!vel) vel = this.throwVel(sp);
       this.releaseReq = { arm, vel, c: Math.max(c, 0.15) };
       arm.hit = true;   // passe en "recover"
@@ -1420,14 +1423,31 @@ export class Humanoid {
     const lo = M.clamp(loft0 + CFG.throwPitchK * (this.input.aimPitch || 0), -0.35, 1.1);
     return { x: Math.sin(y) * sp * Math.cos(lo), y: sp * Math.sin(lo), z: Math.cos(y) * sp * Math.cos(lo) };
   }
+  // Lancer visé (réticule) : trajectoire balistique du point de départ réel (centre de masse de l'objet) jusqu'au point visé.
+  // La charge règle la tension : peu chargé = lancer en cloche qui retombe sur le point, à fond = tir tendu et plus fort.
+  // Hors de portée (même à fond), l'objet part à pleine vitesse et retombe court : aucune correction en vol, rien n'est téléporté.
+  // L'amortissement linéaire de l'objet (il freine un peu en vol) est compensé : sans ça, les gros meubles tombaient court ou,
+  // avec l'ancien angle fixe + inclinaison caméra, passaient bien au-dessus du réticule.
+  aimedVel(from, sp, spMax, damp = 0) {
+    const P = this.input.aimPoint; if (!P) return null;
+    const g = CFG.gravity, dx = P.x - from.x, dz = P.z - from.z, dy = P.y - from.y, x = Math.hypot(dx, dz);
+    if (x < 0.4) return null;
+    const vMin = Math.sqrt(Math.max(0, g * (dy + Math.hypot(dy, x)))) * 1.02;   // (vitesse minimale pour atteindre le point : tir optimal)
+    const v = vMin > spMax ? spMax : Math.max(sp, vMin);
+    const vel = ballistic(from, P, null, v, g);
+    // amortissement d (v ← v·e^(−d·t)) : même durée de vol T, on résout x(T) et y(T) exactement
+    if (damp > 1e-3) { const vh = Math.hypot(vel.x, vel.z), T = x / Math.max(0.5, vh), e = 1 - Math.exp(-damp * T);
+      if (e > 1e-4) { const vh2 = x * damp / e; vel.x *= vh2 / Math.max(0.5, vh); vel.z *= vh2 / Math.max(0.5, vh); vel.y = (dy + g * T / damp) * damp / e - g / damp; } }
+    return vel;
+  }
   // trajectoire prévue (pour l'affichage pendant qu'on prépare un lancer)
   previewThrow() {
     // (même calcul que le vrai lâcher : même vitesse, charge plancher incluse, et point de départ là où l'objet part vraiment)
-    if (this.carry && this.carry.phase === 'charge') { const C = this.carry, o = C.obj.rb.translation(), c = Math.max(C.c, 0.25), y = C.yaw ?? this.heading;
-      const sp = CFG.throw2Speed * (0.35 + 0.65 * c) / Math.pow(Math.max(1, C.obj.mass), CFG.throw2MassExp);
+    if (this.carry && this.carry.phase === 'charge') { const C = this.carry, o = C.obj.rb.worldCom ? C.obj.rb.worldCom() : C.obj.rb.translation(), c = Math.max(C.c, 0.25), y = C.yaw ?? this.heading;
+      const mk = Math.pow(Math.max(1, C.obj.mass), CFG.throw2MassExp), sp = CFG.throw2Speed * (0.35 + 0.65 * c) / mk;
       // l'objet part du dessus de la tête, un peu en avant : on le place là où l'ancre du lâcher l'amène (mesuré)
-      const up = 0.5 - (C.anchor?.y ?? 0.26);
-      return { from: { x: o.x + Math.sin(y) * 0.22, y: o.y + up, z: o.z + Math.cos(y) * 0.22 }, vel: this.throwVel(sp, y, CFG.throw2Loft), damp: C.obj.rb.linearDamping() }; }
+      const up = 0.5 - (C.anchor?.y ?? 0.26), from = { x: o.x + Math.sin(y) * 0.22, y: o.y + up, z: o.z + Math.cos(y) * 0.22 }, damp = C.obj.rb.linearDamping();
+      return { from, vel: this.aimedVel(from, sp, CFG.throw2Speed * 1.1 / mk, damp) || this.throwVel(sp, y, CFG.throw2Loft), damp }; }
     const arm = this.arms.find((a) => a.hold && a.phase === 'charge'); if (!arm) return null;
     const sh = this.jointWorld(arm.shoulder), sp = CFG.throwSpeed * (0.55 + 0.45 * Math.max(arm.c, 0.15)) * M.clamp(Math.pow(0.6 / Math.max(0.1, arm.hold.obj.mass), 0.22), 0.7, 1.25);
     // la main part de derrière l'épaule (bras armé) : on recule le départ selon la charge, et la main passe devant le buste (mesuré)
@@ -1436,8 +1456,8 @@ export class Humanoid {
     const back = 0.1 + 0.45 * (1 - c0), side = -(0.15 + 0.15 * c0);
     const from = { x: sh.x - fx * back + lx / ll * side, y: sh.y + 0.25, z: sh.z - fz * back + lz / ll * side };
     // visée assistée (tactile) : la courbe montre le vrai tir, vers l'adversaire
-    let vel = null; const fy = this.foeYaw?.();
-    if (this.aimAssist !== false && this.foe && this.foe.dist < CFG.autoAimRange && fy != null && this.angTo(fy) < CFG.autoAimCone) vel = ballistic(from, this.foe.chest, this.foe.vel, sp, CFG.gravity);
+    let vel = this.input.aimPoint ? this.aimedVel(from, sp, CFG.throwSpeed * 1.25, arm.hold.obj.rb.linearDamping()) : null; const fy = this.foeYaw?.();
+    if (!vel && this.aimAssist !== false && this.foe && this.foe.dist < CFG.autoAimRange && fy != null && this.angTo(fy) < CFG.autoAimCone) vel = ballistic(from, this.foe.chest, this.foe.vel, sp, CFG.gravity);
     return { from, vel: vel || this.throwVel(sp), damp: arm.hold.obj.rb.linearDamping() };
   }
   // Pose de bras par PD (porter, boire)

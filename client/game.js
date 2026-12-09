@@ -11,6 +11,7 @@ import { NetClient, defaultServer, saveServer } from './net.js';
 import { plank, joined, hang, t, hd, logo, wanted } from './signs.js';
 import { photoEditor, faceImage } from './face.js';
 import { touchPrefs, setTouchPrefs } from './touch.js';
+import { killcamsOn, setKillcams } from './prefs.js';
 
 // série reçue du serveur (en ligne) : mêmes accès que la série locale pour réutiliser les écrans
 function netSeries(info) { if (!info) return null; return { ...info, get M() { return MODES[info.mode]; }, get roundNo() { return info.mi + 1; }, standings() { return info.standings; }, turnsFor() { return info.participants.length; } }; }
@@ -178,8 +179,9 @@ export class GameFlow {
       ? `${hang(plank(hd('QUITTER LA PARTIE ?', 42), { w: 560, h: 84, rot: -0.5 }) + plank(t(this.net ? 'Une IA prend ta place, les autres continuent' : 'La partie en cours sera abandonnée', '20px var(--ft)'), { w: 520, h: 58, rot: 0.4 }), { long: true, rw: 340, style: 'margin-top:16vh' })}
         <div class="row">${btn('OUI, QUITTER', 'quit', 0)}${btn('NON, REPRENDRE', 'resume', 1)}</div>`
       : `${hang(plank(hd('PAUSE', 54), { w: 380, h: 90, rot: -0.5 }) + plank(t(this.net ? 'La partie continue pour les autres' : 'Le saloon retient son souffle', '19px var(--ft)'), { w: 460, h: 56, rot: 0.5 }), { long: true, rw: 240, style: 'margin-top:14vh' })}
-        ${btn('REPRENDRE', 'resume', 0)}${btn('MENU PRINCIPAL', 'ask', 1)}${document.body.classList.contains('touch') ? this.touchSettings() : ''}`, 'pause');
+        ${btn('REPRENDRE', 'resume', 0)}${btn('MENU PRINCIPAL', 'ask', 1)}${hang(joined(this.settingsRows(), 560), { rope: 18, rw: 300, d: 0.3 })}${document.body.classList.contains('touch') ? this.touchSettings() : ''}`, 'pause');
     this.bind({ resume: () => this.resume(), ask: () => this.showPause(true), quit: () => { this.paused = false; if (this.net) this.leaveOnline(); else this.showMenu(); },
+      kcon: () => { setKillcams(true); this.showPause(); }, kcoff: () => { setKillcams(false); this.showPause(); },
       tsmall: () => { setTouchPrefs({ size: Math.max(0.8, +(touchPrefs().size - 0.15).toFixed(2)) }); this.showPause(); }, tbig: () => { setTouchPrefs({ size: Math.min(1.4, +(touchPrefs().size + 0.15).toFixed(2)) }); this.showPause(); },
       thand: () => { setTouchPrefs({ lefty: !touchPrefs().lefty }); this.showPause(); } });
   }
@@ -213,11 +215,30 @@ export class GameFlow {
     const fresh = !['title', 'solo', 'custom', 'online'].includes(this.state);
     this.state = 'menu'; this.series = null; this.round = null; this.clearZones(); this.hud.style.display = 'none';
     if (fresh) this.api.startAttract?.();
-    const btn = (lab, a, i) => hang(plank(t(lab), { a, w: 380, h: 74, rot: [0.7, -0.6, 0.5, -0.8][i] }), { rope: 22, rw: 250, d: 0.12 * (i + 1) });
+    // une action principale bien visible (JOUER), les autres plus petites en dessous
+    const sec = (lab, a, i) => hang(plank(t(lab), { a, w: 300, h: 58, rot: [0.6, -0.5, 0.4, -0.7][i], cls: 'sec' }), { rope: 14, rw: 190, d: 0.3 + 0.06 * i });
     this.panel(`<div class="stack" style="align-items:center">${hang(plank(logo('96px'), { w: 460, h: 140, rot: -0.7, style: 'padding-top:12px' }), { long: true, rw: 320, style: 'margin-top:24px' })}
-      ${btn('PARTIE SOLO', 'solo', 0)}${btn('PARTIE EN LIGNE', 'online', 1)}${btn('MON COWBOY', 'custom', 2)}${btn('BAGARRE LIBRE', 'sandbox', 3)}
-      ${hang(plank(t('Ton cowboy :', '19px var(--ft)') + hd(esc(this.outfit.name).toUpperCase(), 22), { w: 320, h: 58, rot: 0.9 }), { rope: 22, rw: 200, d: 0.6 })}</div>`, 'left');
-    this.bind({ solo: () => this.showSolo(), online: () => this.showOnline(), custom: () => this.showCustom(() => this.showMenu()), sandbox: () => this.startSandbox() });
+      ${hang(plank(t('JOUER'), { a: 'solo', w: 420, h: 96, rot: -0.5, cls: 'cta' }) + plank(t('3 épreuves contre des IA', '18px var(--ft)'), { w: 330, h: 48, rot: 0.6 }), { rope: 26, rw: 260, d: 0.15 })}
+      <div class="row" style="gap:10px">${sec('EN LIGNE', 'online', 0)}${sec('MON COWBOY', 'custom', 1)}</div>
+      <div class="row" style="gap:10px">${sec('BAGARRE LIBRE', 'sandbox', 2)}${sec('RÉGLAGES', 'settings', 3)}</div></div>`, 'left');
+    this.bind({ solo: () => this.showSolo(), online: () => this.showOnline(), custom: () => this.showCustom(() => this.showMenu()), sandbox: () => this.startSandbox(), settings: () => this.showSettings(() => this.showMenu()) });
+  }
+  // ----- réglages généraux (gardés d'une partie à l'autre) -----
+  settingsRows() {
+    const on = killcamsOn();
+    return [{ html: hd('KILLCAMS', 20) + `<button class="tab pt ${on ? 'on' : 'off'}" data-a="kcon" style="font:21px var(--ft)">Activées</button>${t('·')}<button class="tab pt ${on ? 'off' : 'on'}" data-a="kcoff" style="font:21px var(--ft)">Désactivées</button>`, h: 64 },
+      { html: t(on ? 'Ralenti et caméra sur les gros coups, chutes et crashs.' : 'Aucun ralenti : le jeu ne s’interrompt jamais.', '17px var(--ft)'), h: 50 }];
+  }
+  showSettings(back) {
+    this.state = 'settings';
+    this.panel(`${hang(plank(hd('RÉGLAGES', 46), { w: 440, h: 84, rot: -0.5 }), { long: true, rw: 280, style: 'margin-top:40px' })}
+      ${hang(joined(this.settingsRows(), 620), { rope: 20, rw: 360, d: 0.15 })}
+      ${document.body.classList.contains('touch') ? this.touchSettings() : ''}
+      ${hang(plank(t('RETOUR'), { a: 'back', w: 240, h: 68, rot: 0.6 }), { rope: 20, rw: 150, d: 0.3 })}`);
+    const re = () => this.showSettings(back);
+    this.bind({ back, kcon: () => { setKillcams(true); re(); }, kcoff: () => { setKillcams(false); re(); },
+      tsmall: () => { setTouchPrefs({ size: Math.max(0.8, +(touchPrefs().size - 0.15).toFixed(2)) }); re(); }, tbig: () => { setTouchPrefs({ size: Math.min(1.4, +(touchPrefs().size + 0.15).toFixed(2)) }); re(); },
+      thand: () => { setTouchPrefs({ lefty: !touchPrefs().lefty }); re(); } });
   }
   bind(map) { for (const b of this.ui.querySelectorAll('[data-a]')) b.onclick = (e) => { e.stopPropagation(); map[b.dataset.a]?.(b); }; }
 
@@ -275,22 +296,18 @@ export class GameFlow {
   showSolo(keepDraw = false) {
     this.state = 'solo'; const p = this.prefs;
     if (!keepDraw || !this.soloDraw) this.soloDraw = this.drawModes();
-    const D = this.soloDraw, rest = ALL_MODES.filter((m) => !D.includes(m));
-    const card = (m, i) => hang(plank(t(i + 1, '30px var(--fh)', 'gold') + hd(MODES[m].name.toUpperCase(), 21), { w: 300, h: 66, rot: [-0.7, 0.4, 0.8][i] }) + plank(t(MODES[m].card, '17px var(--ft)'), { w: 286, h: 54, rot: [0.5, -0.3, -0.6][i] }), { rope: 14, rw: 200, d: 0.1 + i * 0.05 });
-    this.panel(`${hang(plank(t('Au programme, tiré au hasard parmi sept épreuves', '20px var(--ft)'), { w: 520, h: 54, rot: -0.6 }) + plank(hd('PARTIE SOLO', 46), { w: 480, h: 84, rot: 0.5 }), { long: true, rw: 300, style: 'margin-top:12px' })}
-      <div class="row" style="gap:16px">${D.map(card).join('')}</div>
-      ${hang(plank(t('Pas cette fois : ' + rest.map((m) => MODES[m].name).join(' · '), '16px var(--ft)'), { w: 720, h: 46, rot: 0.3 }) + plank(t('NOUVEAU TIRAGE', '20px var(--fh)'), { a: 'reroll', w: 280, h: 56, rot: -0.5 }), { rope: 12, rw: 220, d: 0.25 })}
+    const D = this.soloDraw;
+    // les 3 épreuves dans l'ordre où elles seront jouées : numéro + nom + une ligne, reliées par des flèches
+    const card = (m, i) => hang(plank(`<span class="stepn">${i + 1}</span>` + hd(MODES[m].name.toUpperCase(), 20), { w: 270, h: 62, rot: [-0.6, 0.4, 0.7][i] }) + plank(t(MODES[m].card, '16px var(--ft)'), { w: 256, h: 50, rot: [0.5, -0.3, -0.5][i] }), { rope: 12, rw: 180, d: 0.1 + i * 0.05 });
+    this.panel(`${hang(plank(hd('PARTIE SOLO', 44), { w: 440, h: 80, rot: 0.5 }) + plank(t('Une série de 3 épreuves, jouées dans cet ordre :', '19px var(--ft)'), { w: 500, h: 50, rot: -0.5 }), { long: true, rw: 280, style: 'margin-top:10px' })}
+      <div class="steps">${D.map((m, i) => (i ? '<span class="sarr"></span>' : '') + card(m, i)).join('')}</div>
+      ${hang(plank(t('LANCER LA SÉRIE'), { a: 'go', w: 460, h: 96, rot: -0.4, cls: 'cta' }), { rope: 20, rw: 280, d: 0.2 })}
       ${hang(joined([hd('ADVERSAIRES', 23) + `<button class="tab pt" data-n="-1" style="font:28px var(--fh);margin-left:14px">-</button>${t(p.bots, '34px var(--fh)', 'gold')}<button class="tab pt" data-n="1" style="font:28px var(--fh)">+</button>`.replace(`>${p.bots}<`, ` id="nbv">${p.bots}<`),
-        hd('DIFFICULTÉ', 23) + Object.entries(DIFFICULTY).map(([k, d]) => `<button class="tab pt ${p.difficulty === k ? 'on' : 'off'}" data-d="${k}" style="font:22px var(--ft)">${d.name}</button>`).join('')], 620, { h: 70 }), { rope: 28, rw: 420, d: 0.3 })}
-      <div class="row">${hang(plank(t('RETOUR'), { a: 'back', w: 240, h: 72, rot: 0.7 }), { rope: 22, rw: 150, d: 0.4 })}${hang(plank(t('LANCER LA SÉRIE'), { a: 'go', w: 320, h: 72, rot: -0.6 }), { rope: 22, rw: 200, d: 0.45 })}</div>
-      ${hang(plank(t('S’ENTRAÎNER À UNE ÉPREUVE À CHEVAL (3 MANCHES)', '17px var(--ft)'), { w: 520, h: 44, rot: 0.3 }), { rope: 10, rw: 260, d: 0.5 })}
-      <div class="row">${hang(plank(t('JOUTE', '22px var(--fh)'), { a: 'joute', w: 200, h: 60, rot: 0.4 }), { rope: 14, rw: 120, d: 0.52 })}${hang(plank(t('LASSO', '22px var(--fh)'), { a: 'lasso', w: 200, h: 60, rot: -0.5 }), { rope: 14, rw: 120, d: 0.55 })}${hang(plank(t('DILIGENCE', '22px var(--fh)'), { a: 'diligence', w: 220, h: 60, rot: -0.3 }), { rope: 14, rw: 130, d: 0.58 })}</div>`);
+        hd('DIFFICULTÉ', 23) + Object.entries(DIFFICULTY).map(([k, d]) => `<button class="tab pt ${p.difficulty === k ? 'on' : 'off'}" data-d="${k}" style="font:22px var(--ft)">${d.name}</button>`).join('')], 560, { h: 58 }), { rope: 16, rw: 360, d: 0.3 })}
+      <div class="row" style="gap:10px">${hang(plank(t('RETOUR', '20px var(--fh)'), { a: 'back', w: 190, h: 54, rot: 0.7, cls: 'sec' }), { rope: 12, rw: 120, d: 0.4 })}${hang(plank(t('AUTRE TIRAGE', '20px var(--fh)'), { a: 'reroll', w: 230, h: 54, rot: -0.5, cls: 'sec' }), { rope: 12, rw: 140, d: 0.42 })}</div>`);
     this.ui.querySelectorAll('[data-n]').forEach((b) => b.onclick = () => { p.bots = Math.max(1, Math.min(7, p.bots + +b.dataset.n)); $('#nbv').textContent = p.bots; });
     this.ui.querySelectorAll('[data-d]').forEach((b) => b.onclick = () => { p.difficulty = b.dataset.d; this.ui.querySelectorAll('[data-d]').forEach((x) => { x.classList.toggle('on', x === b); x.classList.toggle('off', x !== b); }); });
-    this.bind({ back: () => this.showMenu(), reroll: () => this.showSolo(), go: () => { savePrefs(p); this.startSeries({ order: this.soloDraw }); },
-      lasso: () => { savePrefs(p); const bots = Array.from({ length: 7 }, () => ({ id: 'ia' + Math.random().toString(36).slice(2, 7), bot: true, outfit: randomOutfit(Math.random, BOT_NAMES[Math.floor(Math.random() * BOT_NAMES.length)]) })); this.startSeries({ order: ['lasso', 'lasso', 'lasso'], parts: [{ id: 'moi', outfit: this.outfit, bot: false }, ...bots] }); },
-      diligence: () => { savePrefs(p); const bots = Array.from({ length: 3 }, () => ({ id: 'ia' + Math.random().toString(36).slice(2, 7), bot: true, outfit: randomOutfit(Math.random, BOT_NAMES[Math.floor(Math.random() * BOT_NAMES.length)]) })); this.startSeries({ order: ['diligence', 'diligence', 'diligence'], parts: [{ id: 'moi', outfit: this.outfit, bot: false }, ...bots] }); },
-      joute: () => { savePrefs(p); this.startSeries({ order: ['joute', 'joute', 'joute'], parts: [{ id: 'moi', outfit: this.outfit, bot: false }, { id: 'ia0', bot: true, outfit: randomOutfit(Math.random, BOT_NAMES[Math.floor(Math.random() * BOT_NAMES.length)]) }] }); } });
+    this.bind({ back: () => this.showMenu(), reroll: () => this.showSolo(), go: () => { savePrefs(p); this.startSeries({ order: this.soloDraw }); } });
   }
   startSeries(same = null) {
     const names = [...BOT_NAMES].sort(() => Math.random() - 0.5);
@@ -355,7 +372,7 @@ export class GameFlow {
     else if (R.mode === 'pigeon') { const pg = R.players.filter((r) => !R.shooters.has(r.i));
       goal = (me && R.shooters.has(me.i) ? 'Tireur : <b>lance un meuble</b>' : 'Pigeon : <b>esquive</b>') + ` · ${pg.filter((r) => !r.h.ko).length}/${pg.length}`; }
     else if (R.mode === 'chairs') goal = this.chairsGoal(R, me);
-    else if (R.mode === 'quilles') goal = me?.i === R.thrower ? 'Lanceur : <b>pousse les tonneaux</b>' : `Quille : <b>touche le lanceur</b> · ${Math.round((me?.stats.prog || 0) * 100)} %`;
+    else if (R.mode === 'quilles') goal = me?.i === R.thrower ? 'Lanceur : <b>pousse les tonneaux</b>' : `Quille : <b>franchis la ligne</b> ·${Math.round((me?.stats.prog || 0) * 100)} %`;
     else if (R.mode === 'parkour') goal = this.parkourGoal(R, me, true);
     else if (R.mode === 'mine') goal = this.mineGoal(R, me);
     else if (R.mode === 'joute') goal = this.jouteGoal(me);
@@ -375,7 +392,7 @@ export class GameFlow {
       html += me?.i === R.thrower ? `<div class="sub role">Tu es le <b>lanceur</b> (vue subjective) : glisse de côté (Q / D) — tu te cales tout seul devant le tonneau le plus proche —, vise, puis clic gauche maintenu et relâché pour le pousser (clic droit : le soulever, puis clic gauche pour le lancer).</div>`
         : `<div class="sub role">Tu es une <b>quille</b> : remonte la piste et touche <b>${esc(th?.name || 'le lanceur')}</b> ; esquive les tonneaux (Maj : courir, Espace : sauter).</div>`;
       html += `<div class="sub">Tonneaux lancés : <b>${th?.stats.throws || 0}</b> · quilles renversées : <b>${th?.stats.downs || 0}</b> · touches : <b>${R.reaches || 0}</b>${me && me.i !== R.thrower ? ` · ta progression : <b>${Math.round((me.stats.prog || 0) * 100)} %</b>` : ''}</div>`;
-      const rc = R.log?.filter((l) => l.type === 'reach' && R.t - l.t < 2.5).pop(); if (rc) html += `<div class="over">${esc(rc.who)} touche le lanceur !</div>`; }
+      const rc = R.log?.filter((l) => l.type === 'reach' && R.t - l.t < 2.5).pop(); if (rc) html += `<div class="over">${esc(rc.who)} franchit la ligne d’arrivée !</div>`; }
     if (R.mode === 'parkour') html += `<div class="sub">${this.parkourGoal(R, me, false)}</div>${this.parkourExtra(R, me)}`;
     if (R.mode === 'mine') html += `<div class="sub">${this.mineGoal(R, me)}</div>${this.mineExtra(R, me)}`;
     if (R.mode === 'joute') html += `<div class="sub">${this.jouteGoal(me)}</div>`;
@@ -400,7 +417,7 @@ export class GameFlow {
       html += `<div class="sub">Pigeons encore debout : <b>${up.length}</b> / ${pg.length}</div>`;
     }
     if (me?.h.ko) html += `<div class="sub warn">${R.mode === 'koth' ? 'K.O. : retour en jeu dans un instant…' : 'K.O. : tu regardes la fin de la manche'}</div>`;
-    if (R.over) html += `<div class="over">${R.mode === 'pigeon' ? (R.winner === 'tireurs' ? 'Les tireurs gagnent le tour !' : 'Les pigeons ont tenu !') : R.mode === 'quilles' ? (R.winner === 'lanceur' ? 'Le lanceur a tenu !' : (R.players.some((r) => !r.bot && r.name === R.reachedBy) ? 'Tu touches le lanceur et tu gagnes !' : `${R.reachedBy} touche le lanceur et gagne !`)) : 'Fin de la manche !'}</div>`;
+    if (R.over) html += `<div class="over">${R.mode === 'pigeon' ? (R.winner === 'tireurs' ? 'Les tireurs gagnent le tour !' : 'Les pigeons ont tenu !') : R.mode === 'quilles' ? (R.winner === 'lanceur' ? 'Le lanceur a tenu !' : (R.players.some((r) => !r.bot && r.name === R.reachedBy) ? 'Tu franchis la ligne et tu gagnes !' : `${R.reachedBy} franchit la ligne et gagne !`)) : 'Fin de la manche !'}</div>`;
     return html;
   }
   chairsGoal(R, me) {
@@ -461,7 +478,7 @@ export class GameFlow {
     if (JT.phase === 'charge' && H) {
       if (H.fallen) line = '<span class="warn">Ton cheval est à terre !</span>';
       else if (!me.h.seat) line = '<span class="warn">Désarçonné !</span>';
-      else { const pk = me.pk, bar = (pk?.ph === 'prepa' || pk?.ph === 'armé') ? ` · pioche <b>${'▮'.repeat(Math.round(pk.c * 5))}${'▯'.repeat(5 - Math.round(pk.c * 5))}</b>` : '';
+      else { const pk = me.pk, bar = (pk?.ph === 'prepa' || pk?.ph === 'armé') ? ` · tension <b>${'▮'.repeat(Math.round(pk.c * 5))}${'▯'.repeat(5 - Math.round(pk.c * 5))}</b>` : '';
         const now = (pk?.ph === 'prepa' || pk?.ph === 'armé') ? ' · <b class="warn">ARMÉE</b>' : '';
         line = `<b>${H.gait.toUpperCase()}</b> · <b class="big">${Math.max(0, Math.round(H.speed * 3.6))}</b> km/h${bar}${now}${me.grip ? '' : ' · <span class="warn">tu as lâché le pommeau !</span>'}`; } }
     else line = `<b>${JT.msg || ''}</b>`;
@@ -501,7 +518,7 @@ export class GameFlow {
     const G = 'grid-template-columns:40px 1fr 90px 70px 1.6fr';
     const row = (c, f, k = []) => `<div class="grid" style="${G}">${c.map((x, i) => t(x, f[i] || f[f.length - 1], k[i] || '')).join('')}</div>`;
     const Q = L.mode === 'quilles';
-    const title = Q ? (L.winner === 'lanceur' ? 'LE LANCEUR A TENU' : (L.rk.some((r) => !r.bot && r.name === L.reachedBy) ? 'TU AS TOUCHÉ LE LANCEUR !' : `${esc(L.reachedBy || 'UNE QUILLE').toUpperCase()} A TOUCHÉ LE LANCEUR !`)) : L.winner === 'tireurs' ? 'LES TIREURS GAGNENT LE TOUR' : 'LES PIGEONS ONT TENU';
+    const title = Q ? (L.winner === 'lanceur' ? 'LE LANCEUR A TENU' : (L.rk.some((r) => !r.bot && r.name === L.reachedBy) ? 'TU AS FRANCHI LA LIGNE !' : `${esc(L.reachedBy || 'UNE QUILLE').toUpperCase()} A FRANCHI LA LIGNE !`)) : L.winner === 'tireurs' ? 'LES TIREURS GAGNENT LE TOUR' : 'LES PIGEONS ONT TENU';
     const detail = (r) => Q ? (r.stats.role === 'lanceur' ? `${r.stats.throws || 0} tonneaux · ${r.stats.downs || 0} renversé(s)` : `${Math.round((r.stats.prog || 0) * 100)} % · ${r.stats.dodges || 0} esq.${r.stats.reached ? ` · ${r.stats.reached} touche(s)` : ''}`)
       : r.stats.role === 'tireur' ? `${r.stats.touched || 0} touché(s) · ${r.stats.thrHits}/${r.stats.throws} · ${r.stats.thrKos} K.O.` : `${r.stats.survived ? 'a tenu' : 'tombé'} · ${Math.round(r.stats.surviveT)} s · ${r.stats.dodges} esq.`;
     this.panel(`${hang(plank(t(`${Q ? 'Quilles humaines' : 'Tir au pigeon'} · tour ${this.series.turn} / 2`, '20px var(--ft)'), { w: 440, h: 54, rot: 0.5 }) + plank(hd(title, 34), { w: 820, h: 84, rot: -0.4 }) + plank(t(Q ? 'Au tour suivant, un autre lanceur' : 'Au tour suivant, on inverse les rôles', '21px var(--ft)'), { w: 560, h: 58, rot: 0.4 }), { long: true, bat: true, rw: 240, style: 'margin-top:12px' })}

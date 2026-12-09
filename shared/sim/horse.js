@@ -91,6 +91,10 @@ export function createHorse(sim, pos, yaw, coat = 0) {
   const Hs = { id: ++horseIds, parts, body: T, legs, neckJ, headJ, own, heading: yaw, yawRate: 0, vWant: 0, phase: 0, gait: 'pas', fallen: false, fallT: 0, airT: 0,
     input: { throttle: 0, steer: 0 }, coat, speed: 0, mass: Object.values(parts).reduce((m, o) => m + o.rb.mass(), 0), hits: [] };
   T.horse = Hs; for (const o of Object.values(parts)) o.horse = Hs;
+  // pose de repos (repère du cheval, sol à y = 0) : sert à le replacer proprement entre deux manches, quelle que soit la
+  // pose (jambe coincée, encolure tordue) dans laquelle il a fini la manche précédente
+  { const qi = M.qconj(q0), base = { x: pos.x, y: pos.y, z: pos.z }; Hs.rest = {};
+    for (const [name, o] of Object.entries(parts)) Hs.rest[name] = { p: M.qrot(qi, M.vsub(o.rb.translation(), base)), q: M.qmul(qi, o.rb.rotation()) }; }
   // le tronc sert de « siège » au cavalier (siège souple : il peut être désarçonné)
   Object.assign(T, { seatTop: { x: 0, y: 0.42, z: -0.08 }, seatYaw: yaw, vehicle: true, straddle: true, softSeat: true, sitRate: 6, holdForce: 1300, ejectErr: 0.45 });
   // pour sitOn : toutes les parties du cheval ignorent les jambes de son cavalier
@@ -99,6 +103,37 @@ export function createHorse(sim, pos, yaw, coat = 0) {
 }
 
 let horseIds = 0;
+// franchissement : pendant le saut, les jambes / l'encolure / la tête ne cognent plus les obstacles marqués du bit sim.horsePassBit
+export function setJumpPass(Hs, sim, on) {
+  const bit = sim?.horsePassBit || Hs._passBit; if (!bit || !!Hs._pass === on) return; Hs._pass = on; Hs._passBit = bit;
+  const parts = [...Hs.legs.flatMap((L) => [L.up, L.lo]), Hs.parts.encolure, Hs.parts.tete];
+  for (const o of parts) for (const c of o.colliders) { const g = c.collisionGroups(); c.setCollisionGroups((on ? (g & ~bit) : (g | bit)) >>> 0); }
+}
+// le tronc aussi, mais seulement une fois décollé (vol, début de réception) : un cheval qui fonce dans la clôture sans sauter s'y cogne toujours
+export function setTrunkPass(Hs, sim, on) {
+  const bit = sim?.horsePassBit || Hs._passBit; if (!bit || !!Hs._tpass === on) return; Hs._tpass = on; Hs._passBit = bit;
+  // (le cavalier en selle passe avec lui : ses jambes pendent sous la lisse et l'auraient arraché de la selle ; on rend ensuite
+  //  exactement les mêmes collisionneurs, même s'il a quitté la selle entre-temps)
+  const cols = on ? [...Hs.body.colliders, ...(Hs.body.occupant?.seat ? (Hs.body.occupant.list || []).flatMap((q) => q.colliders || []) : [])] : (Hs._tpassCols || Hs.body.colliders);
+  Hs._tpassCols = on ? cols : null;
+  for (const c of cols) { if (!c.isValid || c.isValid()) { const g = c.collisionGroups(); c.setCollisionGroups((on ? (g & ~bit) : (g | bit)) >>> 0); } }
+}
+// replacer un cheval debout, en pose de repos, à pos (au sol) et cap yaw : toutes les parties reprennent leur place d'origine
+// (jamais la pose du moment, qui peut être tordue après une chute ou un coincement), vitesses nulles, tout l'état remis à zéro
+export function resetHorse(Hs, pos, yaw) {
+  const q0 = M.qaxis(0, 1, 0, yaw);
+  setJumpPass(Hs, null, false); setTrunkPass(Hs, null, false);
+  for (const [name, o] of Object.entries(Hs.parts)) { const rs = Hs.rest?.[name]; if (!rs) continue; const rb = o.rb;
+    rb.setTranslation(M.vadd(pos, M.qrot(q0, rs.p)), true); rb.setRotation(M.qmul(q0, rs.q), true);
+    rb.setLinvel({ x: 0, y: 0, z: 0 }, true); rb.setAngvel({ x: 0, y: 0, z: 0 }, true); rb.resetForces?.(true); rb.resetTorques?.(true); rb.wakeUp(); }
+  for (const L of Hs.legs) { L.hipJ.configureMotorPosition(0, HORSE.legK, HORSE.legD); L.kneeJ.configureMotorPosition(0, HORSE.legK * 0.6, HORSE.legD * 0.6); L.contact = false; }
+  Hs.neckJ.configureMotorPosition(NECK_A, 900, 55); Hs.headJ.configureMotorPosition(HEAD_A, 350, 25);
+  Object.assign(Hs, { heading: yaw, yawRate: 0, vWant: 0, speed: 0, phase: 0, gait: 'pas', fallen: false, fallT: 0, fallWhy: null, airT: 0, thrS: 0, steerS: 0, aF: 0,
+    stagger: 0, staggerK: 1, bigHit: 0, crashed: false, slide: false, jumpPh: null, jumpT: 0, jumpReq: 0, jumpCD: 0, rear: null, rearDone: false, rearReq: false, rearCD: 0,
+    _vh: null, _dvAcc: 0, _spH: 0, _vPrevDir: null, _dvDir: null, hits: [] });
+  Hs.input.throttle = 0; Hs.input.steer = 0; Hs.input.jump = false;
+  Hs.body.seatYaw = yaw;
+}
 const tiltOf = (q) => { const u = M.qrot(q, { x: 0, y: 1, z: 0 }); return Math.acos(M.clamp(u.y, -1, 1)) * 57.3; };
 function groundBelow(sim, Hs, p, len) {
   const R = sim.R, ray = new R.Ray({ x: p.x, y: p.y, z: p.z }, { x: 0, y: -1, z: 0 });
@@ -106,6 +141,9 @@ function groundBelow(sim, Hs, p, len) {
   return h ? p.y - h.timeOfImpact : null;
 }
 // un pas de simulation du cheval (avant world.step)
+// cabrage : durées (montée, tenue, fin), angle du tronc nez en l'air, montée du garrot, coup de reins, élan à la retombée, marge de bascule
+const REAR = { up: 0.42, hold: 0.85, end: 1.3, pitch: 0.72, rise: 0.22, lift: 9, lunge: 1.6, tiltSlack: 30 };
+const sstep = (x) => { const u = Math.min(1, Math.max(0, x)); return u * u * (3 - 2 * u); };
 export function stepHorse(Hs, sim, dt) {
   const H = Hs.cfg || HORSE, T = Hs.body.rb, p = T.translation(), q = T.rotation(), v = T.linvel(), w = T.angvel(), I = Hs.input, m = Hs.mass;
   const fw = { x: Math.sin(Hs.heading), z: Math.cos(Hs.heading) }, vF = v.x * fw.x + v.z * fw.z, vL = -v.x * fw.z + v.z * fw.x;
@@ -126,10 +164,11 @@ export function stepHorse(Hs, sim, dt) {
     // (au grand galop, les sabots touchent peu : tant que le corps reste à sa hauteur au-dessus du sol, il n'est pas « en l'air »)
     const gB = nDown ? null : groundBelow(sim, Hs, { x: p.x, y: p.y, z: p.z }, 3), lowEnough = gB != null && p.y - gB < H.bodyH + 0.3;
     Hs.airT = nDown || (lowEnough && !Hs.jumpPh) ? 0 : Hs.airT + dt;
-    if (tilt > H.fallTilt || Hs.airT > (Hs.jumpPh ? 1.8 : 1.2) || Hs.bigHit) { Hs.jumpPh = null; Hs.fallen = true; Hs.fallT = 0; Hs.fallWhy = Hs.bigHit ? 'choc' : tilt > H.fallTilt ? 'déséquilibre' : 'en l’air'; Hs.crashed = Hs.bigHit > 1; Hs.bigHit = 0; /* (gros coup : il s'écroule mou, comme un crash) */ sim.events.push({ type: 'horseFall', why: Hs.fallWhy, pos: { ...p }, t: sim.time }); }
+    if (tilt > H.fallTilt + (Hs.rear ? REAR.tiltSlack : 0) || Hs.airT > (Hs.jumpPh ? 1.8 : 1.2) || Hs.bigHit) { Hs.jumpPh = null; Hs.fallen = true; Hs.fallT = 0; Hs.fallWhy = Hs.bigHit ? 'choc' : tilt > H.fallTilt ? 'déséquilibre' : 'en l’air'; Hs.crashed = Hs.bigHit > 1; Hs.bigHit = 0; /* (gros coup : il s'écroule mou, comme un crash) */ sim.events.push({ type: 'horseFall', why: Hs.fallWhy, pos: { ...p }, t: sim.time }); }
   }
   if (Hs.fallen) {
-    Hs.fallT += dt; Hs.vWant = 0; Hs.yawRate = 0;
+    Hs.fallT += dt; Hs.vWant = 0; Hs.yawRate = 0; Hs.rear = null;
+    setJumpPass(Hs, sim, false); setTrunkPass(Hs, sim, false); if (Hs.body.occupant?.seat) Hs.body.occupant.seat.locked = false;
     // (à terre : les jambes se replient mollement sous le corps, la masse continue son mouvement)
     if (Hs.crashed && Hs.fallT < H.crashLimpT) {   // crash : tout est mou, les jambes battent l'air, l'encolure ballotte (vrai ragdoll)
       for (const L of Hs.legs) { L.hipJ.configureMotorPosition(0, 6, 2); L.kneeJ.configureMotorPosition(0, 4, 1.5); }
@@ -154,7 +193,11 @@ export function stepHorse(Hs, sim, dt) {
   const sp = Math.max(0, vF), k = M.clamp((sp - H.walk) / (H.gallop - H.walk), 0, 1);
   Hs.vWant = M.clamp(Hs.vWant + Hs.thrS * (Hs.thrS > 0 ? H.throttleRate : H.brakeRate) * dt, 0, H.gallop);
   // virage : la vitesse de rotation suit la direction en douceur (montée et relâche en courbe en S)
-  const maxTurn0 = H.turnWalk + (H.turnGallop - H.turnWalk) * k, maxTurn = H.turnGripCap ? Math.min(maxTurn0, H.turnGripCap * H.grip * 9.81 / Math.max(sp, 1)) : maxTurn0, wantRate = Hs.steerS * maxTurn;
+  let maxTurn0 = H.turnWalk + (H.turnGallop - H.turnWalk) * k;
+  // turnRadius (attelage long et lourd) : on ne tourne pas plus vite que ce que la vitesse réelle permet sur ce rayon
+  // (à faible vitesse, plus de pivot brusque sur place : le cap change au rythme où l'attelage avance)
+  if (H.turnRadius) maxTurn0 = Math.min(maxTurn0, Math.max(sp, H.turnMinV ?? 1.2) / H.turnRadius);
+  const maxTurn = H.turnGripCap ? Math.min(maxTurn0, H.turnGripCap * H.grip * 9.81 / Math.max(sp, 1)) : maxTurn0, wantRate = Hs.steerS * maxTurn;
      // (turnGripCap : on ne demande jamais un virage que les sabots ne peuvent pas tenir : pas de dérapage)
   Hs.yawRate += M.clamp((wantRate - Hs.yawRate) * Math.min(1, dt * (H.turnSmooth || 3.5)), -H.turnAcc * dt, H.turnAcc * dt);
   Hs.heading += Hs.yawRate * dt;
@@ -166,10 +209,21 @@ export function stepHorse(Hs, sim, dt) {
   if (I.jump) Hs.jumpReq = 0.35; Hs.jumpReq = Math.max(0, (Hs.jumpReq || 0) - dt);   // (appui mémorisé un instant)
   if (Hs.jumpReq > 0 && !Hs.jumpPh && nDown >= 1 && Hs.jumpCD <= 0) { Hs.jumpReq = 0; Hs.jumpPh = 'flexion'; Hs.jumpT = 0; sim.events.push({ type: 'horseJump', pos: { ...p }, t: sim.time }); }
   if (Hs.jumpPh) Hs.jumpT += dt;
-  if (Hs.jumpPh === 'flexion' && Hs.jumpT > H.jumpCrouch) {
-    const vUp = H.jumpV + H.jumpVk * sp; for (const o of Object.values(Hs.parts)) { const mo = o.rb.mass(); o.rb.applyImpulse({ x: fw.x * H.jumpFwd * mo, y: mo * Math.max(0, vUp - v.y), z: fw.z * H.jumpFwd * mo }, true); }
+  // (flexion plus brève à grande vitesse : au galop, 0.2 s = plus de 2 m parcourus, le poitrail arrivait sur l'obstacle avant d'avoir décollé)
+  const crouchT = H.jumpCrouch * M.clamp(1 - sp / 22, 0.5, 1);
+  if (Hs.jumpPh === 'flexion' && Hs.jumpT > crouchT) {
+    // (jumpBoost : élan avant supplémentaire, pour un saut pris presque à l'arrêt, au pied d'une clôture)
+    const vUp = H.jumpV + H.jumpVk * sp + (Hs.jumpBoost ? 0.6 : 0), fwd = H.jumpFwd + (Hs.jumpBoost || 0); Hs.jumpBoost = 0;
+    for (const o of Object.values(Hs.parts)) { const mo = o.rb.mass(); o.rb.applyImpulse({ x: fw.x * fwd * mo, y: mo * Math.max(0, vUp - v.y), z: fw.z * fwd * mo }, true); }
+    // le cavalier saute AVEC son cheval (même élan) : sinon la selle part sans lui, il reste en arrière et passe seul l'obstacle
+    const occ = Hs.body.occupant; if (occ?.seat && occ.list) { for (const q of occ.list) { const mo = q.rb.mass(), vq = q.rb.linvel(); q.rb.applyImpulse({ x: fw.x * fwd * mo, y: mo * Math.max(0, vUp - vq.y), z: fw.z * fwd * mo }, true); } }
     Hs.jumpPh = 'vol'; Hs.jumpT = 0;
   }
+  // obstacles « à sauter » (clôtures, bit sim.horsePassBit) : jambes, encolure et tête repliées les franchissent pendant le saut ;
+  // le tronc, lui, doit vraiment passer au-dessus (sinon il percute, comme avant)
+  setJumpPass(Hs, sim, !!Hs.jumpPh && Hs.jumpPh !== 'réception' || (Hs.jumpPh === 'réception' && Hs.jumpT < 0.2));
+  setTrunkPass(Hs, sim, Hs.jumpPh === 'vol' || (Hs.jumpPh === 'flexion' && sp > 2) || (Hs.jumpPh === 'réception' && Hs.jumpT < 0.2));   // (flexion lancée : saut un peu tardif, le poitrail ne s'écrase pas sur la lisse)
+  if (Hs.body.occupant?.seat) Hs.body.occupant.seat.locked = !!Hs.jumpPh || !!Hs.rear;   // (en saut ou cabré : bien calé en selle, pas éjecté par l'élan)
   if (Hs.jumpPh === 'vol' && Hs.jumpT > 0.18 && nDown >= 2) {
     const fallV = Math.max(0, -v.y), sk = 0.1 * sp, bad = fallV > H.landHard - sk || tilt > H.landTilt - sk * 3, awful = fallV > H.landFall - sk || tilt > H.landTiltFall - sk * 3;   // (plus on arrive vite, plus la réception est délicate)
     if (awful) Hs.bigHit = 1; else if (bad) { Hs.vWant *= 0.6; Hs.aF = 0; const kick = (fallV - (H.landHard - sk)) * 0.5 + 0.4; T.applyTorqueImpulse(M.qrot(q, { x: m * kick * 0.6, y: 0, z: m * kick * 0.25 * Math.sign(Hs.yawRate || 1) }), true); }   // (réception dure : il pique du nez, roule un peu, ralentit net)
@@ -177,7 +231,25 @@ export function stepHorse(Hs, sim, dt) {
     Hs.jumpPh = 'réception'; Hs.jumpT = 0; Hs.jumpCD = H.jumpCD;
   }
   if (Hs.jumpPh === 'réception' && Hs.jumpT > 0.35) Hs.jumpPh = null;
-  const jp = Hs.jumpPh, sag = jp === 'flexion' ? -0.28 * Math.min(1, Hs.jumpT / H.jumpCrouch) : jp === 'réception' ? -0.18 * Math.sin(Math.PI * Math.min(1, Hs.jumpT / 0.35)) : 0;
+  // ---- cabrage (départ de joute : Hs.rearReq) : le cheval se dresse sur les postérieurs, antérieurs qui battent l'air, puis retombe et s'élance ----
+  // (rien d'animé : le tronc est amené nez en l'air par le même contrôle d'orientation que d'habitude, les jambes par leurs moteurs ; il reste
+  //  sensible aux coups et aux chocs, et peut basculer pour de bon s'il est poussé au mauvais moment)
+  Hs.rearCD = Math.max(0, (Hs.rearCD || 0) - dt);
+  if (Hs.rearReq && !Hs.rear && !Hs.jumpPh && nDown >= 2 && Hs.rearCD <= 0) { Hs.rear = { t: 0 }; sim.events.push({ type: 'horseRear', hid: Hs.id, pos: { ...p }, t: sim.time }); }
+  Hs.rearReq = false;
+  let rr = 0;
+  if (Hs.rear) {
+    const R = Hs.rear; R.t += dt; Hs.vWant = 0;
+    rr = R.t < REAR.up ? sstep(R.t / REAR.up) : R.t < REAR.hold ? 1 : 1 - sstep((R.t - REAR.hold) / (REAR.end - REAR.hold));
+    // poussée des postérieurs au début : un coup de reins vers le haut, sous le poitrail (le tronc bascule autour des hanches)
+    if (R.t < REAR.up * 0.7) { const chest = M.vadd(p, M.qrot(q, { x: 0, y: 0, z: 0.75 })); T.applyImpulseAtPoint({ x: 0, y: m * REAR.lift * dt, z: 0 }, chest, true); }
+    if (R.t >= REAR.end) {   // retombée : il s'élance aussitôt (premier bond, puis l'accélération normale prend le relais)
+      Hs.rear = null; Hs.rearCD = 3; Hs.vWant = Math.max(Hs.vWant, H.trot + 2); Hs.aF = H.accel;
+      for (const o of Object.values(Hs.parts)) { const mo = o.rb.mass(); o.rb.applyImpulse({ x: fw.x * REAR.lunge * mo, y: 0, z: fw.z * REAR.lunge * mo }, true); }
+      sim.events.push({ type: 'horseRearEnd', hid: Hs.id, pos: { ...p }, t: sim.time });
+    }
+  }
+  const jp = Hs.jumpPh, sag = rr * REAR.rise + (jp === 'flexion' ? -0.28 * Math.min(1, Hs.jumpT / (H.jumpCrouch * M.clamp(1 - Math.max(0, Hs.speed || 0) / 22, 0.5, 1))) : jp === 'réception' ? -0.18 * Math.sin(Math.PI * Math.min(1, Hs.jumpT / 0.35)) : 0);
   // ---- appui : le tronc est porté au-dessus des sabots au sol (avec le rebond de la foulée) ----
   const g = groundBelow(sim, Hs, { x: p.x, y: p.y, z: p.z }, 3), ph = Hs.phase * Math.PI * 2;
   const bob = Hs.gait === 'galop' ? 0.09 * Math.sin(ph + 0.6) : Hs.gait === 'trot' ? 0.05 * Math.abs(Math.sin(ph * 2)) - 0.025 : 0.018 * Math.sin(ph * 2);
@@ -188,7 +260,7 @@ export function stepHorse(Hs, sim, dt) {
     const Fy = share * ((m + rider) * 9.81 + H.supportK * hErr) - H.supportD * v.y;
     T.applyImpulse({ x: 0, y: Math.max(0, Fy) * dt, z: 0 }, true);
     // avancer / freiner : l'effort voulu change progressivement (jerk limité), et on accélère moins fort en tournant
-    const aTop = 1 - (1 - H.accelTop) * M.clamp(vF / H.gallop, 0, 1), aWant = M.clamp((vAim - vF) * 1.8, -H.brake, H.accel * aTop * (1 - 0.45 * Math.abs(Hs.steerS) * k));
+    const aTop = 1 - (1 - H.accelTop) * M.clamp(vF / H.gallop, 0, 1), aWant = M.clamp(((Hs.rear ? 0 : vAim) - vF) * 1.8, -H.brake, H.accel * aTop * (1 - 0.45 * Math.abs(Hs.steerS) * k));
     Hs.aF = (Hs.aF || 0) + M.clamp(aWant - (Hs.aF || 0), -H.jerk * dt, H.jerk * dt);
     const aF = Hs.aF * Math.min(1, nEff / (Hs.gait === 'galop' ? 1 : 2));
     // tenir la trajectoire (adhérence latérale limitée : au-delà, glissade)
@@ -199,7 +271,7 @@ export function stepHorse(Hs, sim, dt) {
   // ---- tronc tourné vers le cap, souple : il penche dans le virage, se cabre un peu en freinant, plonge en accélérant, tangue au galop ----
   const lean = M.clamp(-Hs.yawRate * sp * 0.075, -0.42, 0.42);
   const rock = Hs.gait === 'galop' ? 0.11 * Math.sin(ph) : Hs.gait === 'trot' ? 0.035 * Math.sin(ph * 2) : 0.015 * Math.sin(ph * 2);
-  const pitch = jp === 'vol' ? M.clamp(-v.y * 0.07, -0.32, 0.32) : M.clamp(-(Hs.aF || 0) * 0.042, -0.2, 0.2) + rock;   // (en vol : nez en l'air à la montée, vers le sol à la descente)
+  const pitch = jp === 'vol' ? M.clamp(-v.y * 0.07, -0.32, 0.32) : M.clamp(-(Hs.aF || 0) * 0.042, -0.2, 0.2) + rock - REAR.pitch * rr;   // (cabré : nez en l'air)   // (en vol : nez en l'air à la montée, vers le sol à la descente)
   const qD = M.qmul(M.qaxis(0, 1, 0, Hs.heading), M.qmul(M.qaxis(0, 0, 1, lean), M.qaxis(1, 0, 0, pitch)));
   Hs.stagger = Math.max(0, (Hs.stagger || 0) - dt); if (Hs.stagger <= 0) Hs.staggerK = 1;
   const stK = Hs.stagger > 0 ? (Hs.staggerK ?? 0.45) : 1;   // (sonné par un coup : il se tient beaucoup moins bien, il peut basculer pour de bon)
@@ -219,7 +291,9 @@ export function stepHorse(Hs, sim, dt) {
       else { const s = (u - GA.duty) / (1 - GA.duty); hipA = -A + 2 * A * (s * s * (3 - 2 * s)); kneeA = (0.5 + 0.9 * A) * Math.sin(Math.PI * s); }   // en l'air : genou plié, la jambe revient devant
     }
     // saut : jambes fléchies avant l'impulsion, repliées en vol (antérieurs sous le poitrail, postérieurs vers l'arrière)
-    if (jp === 'flexion') { const f = Math.min(1, Hs.jumpT / H.jumpCrouch); hipA = (L.front ? -0.35 : 0.45) * f; kneeA = (L.front ? 0.7 : 0.9) * f; }
+    if (jp === 'flexion') { const f = Math.min(1, Hs.jumpT / (H.jumpCrouch * M.clamp(1 - Math.max(0, Hs.speed || 0) / 22, 0.5, 1))); hipA = (L.front ? -0.35 : 0.45) * f; kneeA = (L.front ? 0.7 : 0.9) * f; }
+    else if (rr > 0) { const pw = Math.sin(Hs.rear.t * 11 + (L.hipLocal.x > 0 ? 0 : Math.PI));   // cabré : antérieurs repliés qui battent l'air, postérieurs ramenés sous le corps
+      if (L.front) { hipA = (-0.55 + 0.3 * pw) * rr; kneeA = (1.2 + 0.25 * pw) * rr; } else { hipA = -0.75 * rr; kneeA = 0.25 * rr; } }
     else if (jp === 'vol') { hipA = L.front ? (Hs.jumpT < 0.35 ? -0.7 : -0.35) : (Hs.jumpT < 0.35 ? 0.55 : 0.15); kneeA = L.front ? 1.45 : 0.6; }
     // (angle positif autour de X : le sabot part vers l'arrière ; genou de devant plié vers l'arrière, jarret de derrière vers l'avant)
     const lk = 0.35 + 0.65 * stK;   // (sonné : les jambes fléchissent et trébuchent)

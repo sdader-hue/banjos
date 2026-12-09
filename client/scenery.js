@@ -221,6 +221,13 @@ KINDS.corral = (d) => { const K = new Kit(d.seed || 71), R = d.r || 3.4, flat = 
     K.put(f, 0xf4eee0, { p: [0, 0.07, 0], jit: 0 }); }
   return K.mesh(d); };
 
+// ligne d'arrivée (Quilles) : damier peint au sol (deux rangées) qui suit les points donnés, poteaux aux deux bouts
+KINDS.finishline = (d) => { const K = new Kit(d.seed || 79), P = d.pts || [];
+  for (let i = 0; i < P.length - 1; i++) { const a = P[i], b = P[i + 1], w = Math.hypot(b[0] - a[0], b[2] - a[2]), mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2, mz = (a[2] + b[2]) / 2, tilt = Math.atan2(b[1] - a[1], b[0] - a[0]);
+    for (const [r, dz] of [[0, -0.15], [1, 0.15]]) K.box(w, 0.03, 0.3, (i + r) % 2 ? 0x1c1612 : 0xf4eee0, { p: [mx, my + 0.05, mz + dz], rot: [0, 0, tilt], jit: 0 }); }
+  if (P.length) for (const e of [P[0], P[P.length - 1]]) { K.box(0.14, 3.4, 0.14, WOOD_D, { p: [e[0], e[1] + 1.7, e[2]] }); K.box(0.22, 0.12, 0.22, 0xc03028, { p: [e[0], e[1] + 3.45, e[2]] }); }
+  return K.mesh(); };
+
 // ---------- Mine ----------
 // chevalement (tour de puits en bois avec sa molette)
 KINDS.headframe = (d) => { const K = new Kit(d.seed || 71), h = d.h || 9;

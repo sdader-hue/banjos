@@ -12,7 +12,7 @@
 // Au temps : prisonniers validés contre cavaliers KO × (piétons par cavalier).
 import * as M from '../sim/math.js';
 import { CFG, GROUP, groups } from '../sim/config.js';
-import { CORRAL, RANCH } from '../sim/arenas.js';
+import { CORRAL, RANCH, FENCE_BIT } from '../sim/arenas.js';
 import { createHorse, stepHorse, shakeHorse, HORSE } from '../sim/horse.js';
 import { mount, placeHorse, makePick, pickPoint, PICK } from './joute.js';
 
@@ -91,6 +91,30 @@ export function createLasso(sim, R, round, players, rng, D, addPlayer) {
   sim.respawnAt = (h) => { const r = round.byIdx.get(h.index); return r?.home ? { x: r.home.pos.x, y: 1, z: r.home.pos.z } : { x: 0, y: 1, z: 0 }; };
 }
 
+// Clôture du ranch : un cheval arrêté contre elle alors qu'on veut passer (cavalier qui pousse vers elle, ou cheval seul qui
+// rejoint son cavalier de l'autre côté) la saute de lui-même, avec un peu plus d'élan vers l'avant ; un cheval resté perché
+// dessus (tronc au-dessus de la lisse) est poussé du côté où il allait. Dans les deux sens. Aucun téléport.
+function fenceRecover(sim, r, H, h, ci, dt) {
+  if (H.fallen || H.jumpPh) { r.fenceT = 0; r.perchT = 0; return; }
+  const p = H.body.rb.translation(), { hx, hz } = RANCH;
+  // bord le plus proche : normale vers l'extérieur, distance signée (> 0 : dehors)
+  const ex = Math.abs(p.x) - hx, ez = Math.abs(p.z) - hz, alongX = Math.abs(ex) < Math.abs(ez) && Math.abs(p.z) < hz + 1.5;
+  const n = alongX ? { x: Math.sign(p.x) || 1, z: 0 } : { x: 0, z: Math.sign(p.z) || 1 }, d = alongX ? ex : ez;
+  if (Math.abs(d) > 2.6) { r.fenceT = 0; r.perchT = 0; return; }
+  const fw = { x: Math.sin(H.heading), z: Math.cos(H.heading) }, across = -Math.sign(d || -1);   // (+1 : on veut sortir, −1 : on veut rentrer)
+  let want = 0;
+  if (h.seat) { const f = fw.x * n.x + fw.z * n.z; if ((ci.push || 0) > 0.3 && Math.abs(f) > 0.6) want = Math.sign(f); }
+  else if (!r.out) { const t = h.parts.trunk.rb.translation(), dt2 = alongX ? Math.abs(t.x) - hx : Math.abs(t.z) - hz; if (Math.sign(dt2) !== Math.sign(d) && Math.abs(dt2) > 0.4) want = -Math.sign(d); }
+  // perché sur la lisse (le tronc ne descend ni d'un côté ni de l'autre) : on le fait basculer du côté visé
+  if (Math.abs(d) < 0.5 && p.y > 1.45) { r.perchT = (r.perchT || 0) + dt; if (r.perchT > 0.8) { const s = want || (d > 0 ? -1 : 1), m = H.mass; H.body.rb.applyImpulse({ x: n.x * s * m * 2.5, y: m * 1.5, z: n.z * s * m * 2.5 }, true); r.perchT = 0; } }
+  else r.perchT = 0;
+  const stuck = want && want === across && Math.abs(d) < 1.8 && Math.abs(H.speed || 0) < 1.4;
+  r.fenceT = stuck ? (r.fenceT || 0) + dt : 0;
+  if (r.fenceT > 0.6) { r.fenceT = -1.2;   // (puis un temps de recharge avant de réessayer)
+    // on s'aligne face à la clôture (le contrôle de lacet tourne le corps), et on saute avec un supplément d'élan vers l'avant
+    H.heading = Math.atan2(n.x * want, n.z * want); H.jumpBoost = 2.8; H.input.jump = true; H.jumpReq = 0.35;
+    sim.events.push({ type: 'horseFenceJump', hid: H.id, t: sim.time }); }
+}
 function lassoSubstep(round, sim, dt) {
   const L = round.lasso;
   for (const r of round.players) {
@@ -164,7 +188,7 @@ function pullRope(round, sim, cap, dt) {
   // (traîner une prise au galop tend la corde au maximum en permanence : ça ne la casse pas ; seule une corde étirée bien au-delà de sa longueur — prise coincée, tirée dans l'autre sens — finit par lâcher)
   cap.overT = F > LASSO.breakF && dl > cap.L + LASSO.breakStretch ? cap.overT + dt : Math.max(0, cap.overT - dt);
   cap.slackT = dl < cap.L * LASSO.slackK ? cap.slackT + dt : 0;
-  if ((cap._rayN = (cap._rayN || 0) + 1) % 8 === 0) { const ray = new sim.R.Ray(V, n), hit = sim.world.castRay(ray, dl - 0.3, true, undefined, groups(GROUP.STATIC, GROUP.STATIC), undefined, undefined, (c) => { const b = c.parent(); return !!b && b.isFixed(); });
+  if ((cap._rayN = (cap._rayN || 0) + 1) % 8 === 0) { const ray = new sim.R.Ray(V, n), hit = sim.world.castRay(ray, dl - 0.3, true, undefined, groups(GROUP.STATIC, GROUP.STATIC | FENCE_BIT), undefined, undefined, (c) => { const b = c.parent(); return !!b && b.isFixed(); });
     const hp = hit ? M.vadd(V, M.vscale(n, hit.timeOfImpact ?? hit.toi ?? 0)) : null; cap.snag = !!hit && hp.y > 0.3 && F > 250; }   // (le sol ne compte pas, et une corde molle ne se « coince » pas)
   cap.snagT = cap.snag && sp < 1.2 ? cap.snagT + dt : Math.max(0, cap.snagT - dt);   // (coincée = corde prise dans un obstacle ET prise immobilisée ; si elle glisse et suit, ça continue)
   // se débattre : appuis répétés (les IA tapent aussi), la corde tenue aide
@@ -298,7 +322,7 @@ function launchPick(round, sim, r, from, vel, aimed) {
     { shape: 'box', size: [0.022, 0.03, 0.12], off: [0, -PICK.len + 0.03, 0.31], color: 0x8a8884 },
     { shape: 'box', size: [0.05, 0.035, 0.07], off: [0, -PICK.len + 0.03, -0.17], color: 0x6e6c68 }] });
   { const c0 = f.rb.worldCom ? f.rb.worldCom() : from, p0 = f.rb.translation(); f.rb.setTranslation({ x: from.x + p0.x - c0.x, y: from.y + p0.y - c0.y, z: from.z + p0.z - c0.z }, true); }   // (son centre de gravité part exactement du point visé)
-  f.noGrab = true; for (const c of f.colliders) c.setCollisionGroups(groups(GROUP.BALL, GROUP.STATIC));   // (elle rebondit sur le sol et la clôture ; les chocs sur les cavaliers sont calculés)
+  f.noGrab = true; for (const c of f.colliders) c.setCollisionGroups(groups(GROUP.BALL, GROUP.STATIC | FENCE_BIT));   // (elle rebondit sur le sol et la clôture ; les chocs sur les cavaliers sont calculés)
   if (h.isBot) { const hv = h.parts.chest.rb.linvel(); vel = { x: vel.x + hv.x * 0.5, y: vel.y, z: vel.z + hv.z * 0.5 }; } f.rb.setLinvel(vel, true);
   const yawV = Math.atan2(vel.x, vel.z); f.rb.setAngvel({ x: Math.cos(yawV) * 14, y: 0, z: -Math.sin(yawV) * 14 }, true);   // (elle tournoie)
   r.thrown = { o: f, t: sim.time, done: false }; r.throwCD = sim.time + THROW.cd; r.stats.throwsP = (r.stats.throwsP || 0) + 1;
@@ -488,8 +512,10 @@ export function tickLasso(round, sim, dt, rng) {
     r.wasSeat = !!h.seat;
     if (!h.seat && h.state === 'debout' && !H.fallen) { const p = H.body.rb.translation(), t = h.parts.trunk.rb.translation();
       r.remountT = Math.hypot(p.x - t.x, p.z - t.z) < 1.9 ? r.remountT + dt : 0; if (r.remountT > 0.7) { const hp0 = h.hp; mount(sim, r); h.hp = hp0; r.remountT = 0; r.balance = 1; r.wasSeat = true; sim.events.push({ type: 'remount', who: h.index, t: sim.time }); } }
-    // hors de la rue (très loin) : on revient
-    const p = H.body.rb.translation(); if (Math.abs(p.x) > RANCH.hx + 10 || Math.abs(p.z) > RANCH.hz + 10) placeHorse(H, r.home.pos, r.home.yaw);
+    fenceRecover(sim, r, H, h, ci, dt);
+    // vraiment perdu dans le désert : on revient (avant : dès 10 m hors du parc, donc à chaque saut de clôture au galop, le cheval
+    //  était téléporté au départ et le cavalier tombait). Le cavalier en selle revient avec lui.
+    const p = H.body.rb.translation(); if (Math.abs(p.x) > RANCH.hx + 50 || Math.abs(p.z) > RANCH.hz + 50) { const seated = !!h.seat; placeHorse(H, r.home.pos, r.home.yaw); if (seated) mount(sim, r); }
   }
   // se débattre : chaque nouvel appui compte
   for (const r of round.players) { const seq = r.h.input.tugSeq | 0; if (r.caught && seq !== r.tugSeq) r.struggle += LASSO.struggle * (r.pullK ?? 1); r.tugSeq = seq; }

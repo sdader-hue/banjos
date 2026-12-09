@@ -7,11 +7,15 @@
 import * as M from './math.js';
 import { GROUP, groups } from './config.js';
 
-export const RUN = { start: 14, finish: 548, W: 8.5, x0: -90, x1: 90, z0: -40, z1: 590, step: 2, wallH: 22 };
+// (départ reculé à z = −4, sur une ligne droite : avant, la diligence partait à z = 14 en plein dans le premier virage,
+//  cap de travers, et filait droit sur la paroi / les premiers rochers)
+export const RUN = { start: -4, finish: 548, W: 8.5, x0: -90, x1: 90, z0: -40, z1: 590, step: 2, wallH: 22 };
 const sm = (a, b, x) => { const t = M.clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 const bump = (z, c, w) => Math.exp(-(((z - c) / w) ** 2));
 // axe de la piste (grandes courbes de 40 m d'amplitude), demi-largeur (deux étranglements), altitude (descente, remontée, ondulations)
-export const runX = (z) => 40 * Math.sin(z / 45) * sm(0, 40, z);
+// (premier virage étalé sur 70 m au lieu de 40 : on a le temps de prendre ses repères et de lancer l'attelage)
+// (ligne droite au départ : la première courbe ne s'installe qu'à partir de z 30, progressivement jusqu'à z 110 — de quoi lancer l'attelage)
+export const runX = (z) => 40 * Math.sin(z / 45) * sm(30, 110, z);
 export const runW = (z) => RUN.W - 3.8 * bump(z, 157, 9) - 3.8 * bump(z, 512, 9);
 export const JUMPS = [{ z: 95, h: 0.9 }, { z: 252, h: 0.8 }, { z: 338, h: 1.0 }, { z: 458, h: 0.9 }];
 export const RAVINE = { z: 212, half: 4.5, bridge: 2.5 };   // (bridge : demi-largeur du tablier, = l'axe des poteaux)
@@ -77,10 +81,12 @@ export function buildCanyonRun(sim) {
     sim.runRails = nRail; }
   // rochers en bordure qui mordent sur la piste (on les évite ou on s'y abîme)
   sim.runRocks = [];
-  for (let z = 30; z < RUN.finish - 10; z += 17 + r() * 14) { if (Math.abs(z - RAVINE.z) < 12) continue; const sd = r() < 0.5 ? -1 : 1, s = 0.8 + r() * 1.1, p = edge(z, sd, s * 0.6 - 0.9 - r() * 0.6);
+  // (aucun rocher dans les 50 premiers mètres : départ dégagé)
+  for (let z = 46; z < RUN.finish - 10; z += 17 + r() * 14) { if (Math.abs(z - RAVINE.z) < 12) continue; const sd = r() < 0.5 ? -1 : 1, s = 0.8 + r() * 1.1, p = edge(z, sd, s * 0.6 - 0.9 - r() * 0.6);
     const ry = r() * 3, sy = s * (0.7 + r() * 0.5), sz = s * (1 + r() * 0.6); if (!globalThis.NO_ROCKS) solidRock(sim, p.x, p.z, s, sy, sz, ry); sim.runRocks.push({ x: p.x, z: p.z, r: s * 1.9 }); }
   // piliers isolés au milieu de la piste : on passe d'un côté ou de l'autre
-  for (const z of [62, 296, 372, 528]) { const x = runX(z) + (r() - 0.5) * 2; sim.runRocks.push({ x, z, r: 2.2, pillar: true }); solidRock(sim, x, z, 1.3, 4.5, 1.5, r() * 3, 0xb06a44); D.push({ kind: 'rock', pos: [x, gy(x, z) + 8.6, z], size: [1.0, 0.9, 1.1], seed: 40 + z, color: 0xb06a44 }); }
+  // (plus aucun pilier dans la zone de départ : le premier, à z 62, était en plein axe juste où l'attelage atteint sa vitesse — déplacé à z 178)
+  for (const z of [178, 296, 372, 528]) { const x = runX(z) + (r() - 0.5) * 2; sim.runRocks.push({ x, z, r: 2.2, pillar: true }); solidRock(sim, x, z, 1.3, 4.5, 1.5, r() * 3, 0xb06a44); D.push({ kind: 'rock', pos: [x, gy(x, z) + 8.6, z], size: [1.0, 0.9, 1.1], seed: 40 + z, color: 0xb06a44 }); }
   // arches naturelles : deux piles solides de part et d'autre, l'arche au-dessus (décor)
   for (const z of [126, 412]) { const c = runX(z), w = runW(z), y0 = runY(z);
     for (const sd of [-1, 1]) solidRock(sim, c + sd * (w + 0.4), z, 1.6, 6, 2.2, 0.2 * sd, 0xa85a3a);
@@ -107,7 +113,7 @@ export function buildCanyonRun(sim) {
   for (const z of [142, 232, 352, 476]) { const sd = z % 2 ? 1 : -1, p = edge(z, sd, 1.2); D.push({ kind: 'wagon', pos: [p.x, gy(p.x, p.z) - 0.25, p.z], yaw: r() * 3, rot: [0.15, r() * 3, 0.35 * sd], seed: z }, { kind: 'wheel', pos: [p.x - 1.5 * sd, gy(p.x, p.z) + 0.1, p.z + 2], r: 0.55, rot: [Math.PI / 2 - 0.2, r() * 3, 0] }); }
   // panneaux et poteaux indicateurs
   const sign = (z, sd, text, sub) => { const p = edge(z, sd, 0.8), y = gy(p.x, p.z); D.push({ kind: 'sign', text, sub, size: [2.2, 0.8], pos: [p.x, y + 2.1, p.z], rot: [0, Math.PI + (sd > 0 ? -0.5 : 0.5), 0], bg: '#5a3a22', fg: '#f0d8a8' }, { shape: 'box', size: [0.12, 2.0, 0.12], pos: [p.x, y + 1.0, p.z], color: 0x5a4030 }); };
-  sign(8, -1, 'DILIGENCE', 'Départ'); sign(26, 1, 'RACCOURCI', 'Périlleux ↗'); sign(194, -1, 'PONT ÉTROIT', 'Ralentir !'); sign(300, 1, 'RACCOURCI', 'Par la falaise'); sign(418, 1, 'PRÉCIPICE', 'Danger'); sign(150, -1, 'GORGE ÉTROITE', '');
+  sign(-8, -1, 'DILIGENCE', 'Départ'); sign(26, 1, 'RACCOURCI', 'Périlleux ↗'); sign(194, -1, 'PONT ÉTROIT', 'Ralentir !'); sign(300, 1, 'RACCOURCI', 'Par la falaise'); sign(418, 1, 'PRÉCIPICE', 'Danger'); sign(150, -1, 'GORGE ÉTROITE', '');
   // l'arrivée : banderole entre deux mâts
   { const z = RUN.finish, c = runX(z), w = runW(z), y = runY(z); D.push({ kind: 'flagpole', pos: [c - w, y, z], h: 6.5 }, { kind: 'flagpole', pos: [c + w, y, z], h: 6.5 }, { kind: 'bunting', ends: [[c - w, y + 6, z], [c + w, y + 6, z]], sag: 1.2 },
     { kind: 'sign', text: 'ARRIVÉE', sub: 'Fort Banjos', size: [5, 1.4], pos: [c, y + 4.6, z], rot: [0, Math.PI, 0], bg: '#3a2a20', fg: '#f6e2b0' }); }

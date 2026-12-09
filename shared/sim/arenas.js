@@ -12,7 +12,7 @@ const smooth = (a, b, x) => { const t = M.clamp((x - a) / (b - a), 0, 1); return
 // ========================================================================================================
 // QUILLES HUMAINES : une piste naturelle au fond d'un canyon désertique (le lanceur en haut, sur un replat)
 // ========================================================================================================
-export const BOWL = { len: 56, half: 3.4, platZ0: 56, platZ1: 61, startZ: 1.6, throwerZ: 58.5, rackZ: 57.3, returnZ: -1.6 };
+export const BOWL = { len: 56, half: 3.4, platZ0: 56, platZ1: 61, startZ: 1.6, throwerZ: 58.5, rackZ: 57.3, returnZ: -1.6, finishZ: 54.6 };
 const L_ = BOWL.len;
 // tracé : la piste serpente un peu (changements subtils de direction)
 export const laneX = (z) => 0.7 * Math.sin(z / 8) * smooth(3, 8, z) * (1 - smooth(L_ - 6, L_ - 1, z));
@@ -108,8 +108,12 @@ function buildBowling(sim) {
     D.push({ kind: 'mesa', pos: [x, -1, z], size: [w, h + 3, w / 1.25], color: c, seed: 200 + k });
   // (décor seul : son propre tirage aléatoire, la physique du niveau ne change pas)
   canyonFlora(sim, B, Z1);
-  D.push({ kind: 'sign', pos: [laneX(1) - 4.3, bowlY(-4.3, 1) + 1.8, 0.2], rot: [0, Math.PI / 2, 0], size: [1.6, 0.6], text: 'DÉPART', sub: 'rejoins le lanceur', bg: '#5a2a12', fg: '#f0c860' });
+  D.push({ kind: 'sign', pos: [laneX(1) - 4.3, bowlY(-4.3, 1) + 1.8, 0.2], rot: [0, Math.PI / 2, 0], size: [1.6, 0.6], text: 'DÉPART', sub: 'cap sur la ligne d’arrivée', bg: '#5a2a12', fg: '#f0c860' });
   D.push({ kind: 'sign', pos: [-3.4, bowlY(-3.4, B.platZ0 + 2) + 1.6, B.platZ0 + 2], rot: [0, Math.PI / 2, 0], size: [1.6, 0.6], text: 'LANCEUR', bg: '#5a2a12', fg: '#f0c860' });
+  // ligne d'arrivée (décor seul ; la règle est dans tickQuilles) : damier au sol qui épouse la gouttière, deux poteaux et une banderole
+  { const z = B.finishZ, lx = laneX(z), pts = []; for (let x = lx - 3.3; x <= lx + 3.31; x += 0.3) pts.push([x, bowlY(x, z), z]);
+    D.push({ kind: 'finishline', pts });
+    const y0 = bowlY(lx, z); D.push({ kind: 'sign', pos: [lx, y0 + 3.0, z], rot: [0, Math.PI, 0], size: [3.2, 0.7], text: 'ARRIVÉE', sub: 'franchis la ligne pour gagner', bg: '#7a1a10', fg: '#f6e6b8' }); }
   sim.outdoor = { sky: 0xeab07a, ground: 0xc08050, fog: [60, 190], terrainColors: { lane: 0xd09a62, bank: 0xa8643c, pit: 0x9a6a44 } };
 }
 
@@ -385,6 +389,7 @@ export const CORRAL = { x: 0, z: 0, r: 3.4 };
 // Attrape-moi au lasso : un grand enclos à bétail en plein désert (clôture de piquets et de lisses, vraie collision),
 // l'enclos de validation marqué au sol au centre ; dehors : rochers, saguaros, figuiers, buissons, arbres morts, ranch, éolienne, mesas.
 export const RANCH = { hx: 38, hz: 24 };
+export const FENCE_BIT = 1 << 13;   // clôtures « à sauter » (8 joueurs au plus dans le ranch : bits 2..9 pris, le 13 est libre)
 function buildRodeo(sim) {
   const D = sim.decor, r = rng0(4242), { hx, hz } = RANCH;
   sim.bounds = { x0: -110, x1: 110, z0: -90, z1: 90, y0: -3, y1: 40 };
@@ -396,8 +401,11 @@ function buildRodeo(sim) {
     const L = Math.hypot(bx - ax, bz - az), n = Math.ceil(L / 7);
     for (let i = 0; i < n; i++) { const t0 = i / n, t1 = (i + 1) / n; D.push({ kind: 'fence', ends: [[ax + (bx - ax) * t0, 0, az + (bz - az) * t0], [ax + (bx - ax) * t1, 0, az + (bz - az) * t1]], h: 1.3, seed: 300 + i + ((ax * 7 + az) | 0) }); }
     const cx = (ax + bx) / 2, cz = (az + bz) / 2, alongX = Math.abs(bx - ax) > Math.abs(bz - az);
-    sim.addBody({ fixed: true, kind: 'clôture', pos: { x: cx, y: 0.62, z: cz }, friction: 0.5, cols: [{ shape: 'box', size: alongX ? [L / 2, 0.62, 0.07] : [0.07, 0.62, L / 2], color: 0x6a4a30, look: 'skip' }] });
+    const f = sim.addBody({ fixed: true, kind: 'clôture', pos: { x: cx, y: 0.62, z: cz }, friction: 0.5, cols: [{ shape: 'box', size: alongX ? [L / 2, 0.62, 0.07] : [0.07, 0.62, L / 2], color: 0x6a4a30, look: 'skip' }] });
+    // (bit à part : un cheval qui saute la franchit jambes repliées, dans les deux sens — voir setJumpPass dans horse.js)
+    for (const c of f.colliders) c.setCollisionGroups(groups(FENCE_BIT, 0xffff));
   };
+  sim.horsePassBit = FENCE_BIT; sim.fences = { hx, hz };
   post(-hx, -hz, hx, -hz); post(-hx, hz, hx, hz); post(-hx, -hz, -hx, hz); post(hx, -hz, hx, hz);
   // l'enclos de validation : un simple marquage au sol (rien qui gêne la course)
   sim.decor.push({ kind: 'corral', pos: [CORRAL.x, 0, CORRAL.z], r: CORRAL.r },
@@ -437,8 +445,13 @@ function buildJoute(sim, withLice = true) {
     building(sim, x, x + w, z0, z0 + 7, h, [0x7a5a3a, 0x8a6a4a, 0x9a6a44, 0x6e4a32][Math.floor(r() * 4)], r, false);
   }
   // la lice : barrière de bois au milieu de la rue ; chaque cavalier galope de son côté, on se frappe par-dessus
-  if (withLice) sim.addBody({ fixed: true, kind: 'lice', pos: { x: 0, y: J.liceH / 2, z: 0 }, friction: 0.6, cols: [{ shape: 'box', size: [J.lice, J.liceH / 2, 0.06], color: 0x8a5a30, look: 'skip' }] });
-  if (withLice) D.push({ kind: 'lice', len: J.lice * 2, h: J.liceH });
+  // la lice : barrière de bois au milieu de la rue ; chaque cavalier galope de son côté, on se frappe par-dessus.
+  // Physiquement, elle est prolongée (invisible, sous une palissade basse de décor) jusqu'aux zones de départ : on ne peut plus passer
+  // dans le couloir de l'adversaire en contournant son bout. UN SEUL collisionneur sur toute la longueur : deux boîtes bout à bout
+  // laissent une jointure où un cheval qui frotte la lice accroche et part en crash.
+  if (withLice) sim.addBody({ fixed: true, kind: 'lice', pos: { x: 0, y: J.liceH / 2, z: 0 }, friction: 0.6, cols: [{ shape: 'box', size: [J.half + 2, J.liceH / 2, 0.06], color: 0x8a5a30, look: 'skip' }] });
+  if (withLice) { D.push({ kind: 'lice', len: J.lice * 2, h: J.liceH });
+    for (const sd of [-1, 1]) D.push({ kind: 'fence', ends: [[sd * J.lice, 0, 0], [sd * (J.half + 2), 0, 0]], h: 1.0, seed: 410 + sd }); }
   jouteFair(sim, J);
   sim.outdoor = { sky: 0xe8c08a, ground: 0xc8955a, fog: [60, 170] };
 }
