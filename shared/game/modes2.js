@@ -5,6 +5,7 @@ import { CFG, GROUP, groups } from '../sim/config.js';
 import { JOUTE_MODE } from './joute.js';
 import { LASSO_MODE } from './lasso.js';
 import { DILIGENCE_MODE } from './diligence.js';
+import { TRAIN_MODE, rankTrain } from './train.js';
 import * as M from '../sim/math.js';
 import { populateSaloon } from '../sim/bot.js';
 import { BOWL, bowlY, laneX, TOWN } from '../sim/arenas.js';
@@ -22,8 +23,8 @@ export const MODES2 = {
     rules: ['Pas de coups : on se bouscule pour prendre la place.', 'Une chaise de moins que de joueurs ; le dernier en lice gagne.'] },
   quilles: { id: 'quilles', name: 'Quilles humaines', turn: 120, card: 'Esquive les tonneaux, franchis la ligne d’arrivée', len: '2 × 2 min',
     goal: 'Les quilles remontent la piste jusqu’à la ligne d’arrivée ; le lanceur les renverse à coups de tonneaux.',
-    brief: ['Quilles : remonte la pente et franchis la ligne d’arrivée (damier) : la première arrivée gagne la manche, tout de suite.', 'Renversé jusqu’en bas ? Retour au départ, et on repart.', 'Lanceur : vise, charge, relâche ; tiens 2 min sans qu’une quille passe la ligne. Au 2e tour, un autre lanceur.'],
-    keys: { pc: 'Quille : ZQSD, Maj courir, Espace sauter · Lanceur : Q / D se décaler, clic gauche maintenu puis relâché pour pousser, clic droit soulever', touch: 'Quille : joystick, Courir, Saut · Lanceur : Prendre, puis maintenir Lancer et glisser pour viser' },
+    brief: ['Quilles : remonte la pente et franchis la ligne d’arrivée (damier) : la première arrivée gagne la manche, tout de suite.', 'Renversé jusqu’en bas ? Retour au départ, et on repart.', 'Entre quilles, tous les coups de poing sont permis : envoie tes rivaux au tapis pour passer devant !', 'Lanceur : vise, charge, relâche ; tiens 2 min sans qu’une quille passe la ligne. Au 2e tour, un autre lanceur.'],
+    keys: { pc: 'Quille : ZQSD, Maj courir, Espace sauter, clic gauche coup de poing · Lanceur : Q / D se décaler, clic gauche maintenu puis relâché pour pousser, clic droit soulever', touch: 'Quille : joystick, Courir, Saut, Baffe · Lanceur : Prendre, puis maintenir Lancer et glisser pour viser' },
     rules: ['La première quille qui franchit la ligne d’arrivée gagne : la manche s’arrête aussitôt. Personne en 2 min : le lanceur gagne.', 'Les tonneaux ne sont jamais dirigés automatiquement.'] },
   parkour: { id: 'parkour', name: 'Parcours sur les toits', duration: 3000, card: 'Chacun son tour, 3 essais', len: '~1 min / essai',
     goal: 'Traverse les toits de la ville le plus vite possible, sans tomber.',
@@ -36,8 +37,8 @@ export const MODES2 = {
     keys: { pc: 'Q / D (ou ← →) diriger · Z (↑) pousser · S, Espace (↓) freiner · A / E se pencher · Clic : baffe', touch: 'Joystick : diriger (haut = pousser, bas = freiner) · Baffe' },
     rules: ['Huit wagonnets, une descente : le premier à passer la ligne d’arrivée gagne.', 'Éjecté ou retourné : on repart un peu plus haut, avec les roues dans le même état.', 'Classement : à l’arrivée, puis à la distance parcourue.'] },
 };
-export const ARENA_OF = { quilles: 'bowling', parkour: 'town', mine: 'mine', joute: 'joute', lasso: 'rodeo', diligence: 'canyon' };
-MODES2.joute = JOUTE_MODE; MODES2.lasso = LASSO_MODE; MODES2.diligence = DILIGENCE_MODE;
+export const ARENA_OF = { quilles: 'bowling', parkour: 'town', mine: 'mine', joute: 'joute', lasso: 'rodeo', diligence: 'desert', train: 'train' };
+MODES2.joute = JOUTE_MODE; MODES2.lasso = LASSO_MODE; MODES2.diligence = DILIGENCE_MODE; MODES2.train = TRAIN_MODE;
 
 // ========================================================================================================
 // CHAISE MUSICALE
@@ -253,7 +254,7 @@ export function createQuilles(sim, R, round, players, rng, D, addPlayer) {
   players.forEach((p, i) => {
     let h;
     if (i === ti) { h = addPlayer(p, i, { x: 0, y: top, z: BOWL.throwerZ }, Math.PI); h.onlyThrow = true; }
-    else { const k = runners.indexOf(i), x = (k - (runners.length - 1) / 2) * Math.min(1.3, 5.6 / Math.max(1, runners.length - 1)); h = addPlayer(p, i, { x, y: bowlY(x, BOWL.startZ) + 0.02, z: BOWL.startZ }, 0); h.noFight = true; h.noFallDmg = true; h.sprintCost = 18; h.sprintFloor = 32; }
+    else { const k = runners.indexOf(i), x = (k - (runners.length - 1) / 2) * Math.min(1.3, 5.6 / Math.max(1, runners.length - 1)); h = addPlayer(p, i, { x, y: bowlY(x, BOWL.startZ) + 0.02, z: BOWL.startZ }, 0); h.punchOnly = true; h.noKO = true; h.noFallDmg = true; h.sprintCost = 18; h.sprintFloor = 32; }   // (9 déc. : les coureurs peuvent se donner des coups de poing en montant ; jamais assommés, on peut seulement tomber)
     h.drunkExtra = 0;
   });
   const th = round.players.find((r) => r.i === ti).h;
@@ -419,6 +420,14 @@ export function quillesBot(h, sim, round, dt, rng, D) {
   if (dodge) { gx = M.clamp(me.x + dodge * 2, laneX(me.z) - 2.9, laneX(me.z) + 2.9); gz = me.z + 0.6; }
   const dx = gx - me.x, dz = gz - me.z, l = Math.hypot(dx, dz) || 1;
   inp.x = dx / l; inp.z = dz / l; inp.sprint = !dodge && h.energy > 45 && rng() < 0.97; inp.jump = jump;
+  // coups de poing entre coureurs (9 déc.) : un rival à portée, devant ou à côté, et pas de tonneau à esquiver → une baffe de temps en temps
+  if (!dodge && !jump) {
+    let foe = null, fd = 1.15;
+    for (const r of round.players) { if (r.i === round.thrower || r.h === h || r.h.state === 'au sol') continue; const q = r.h.parts.trunk.rb.translation(), d = flat(me, q); if (d < fd && q.z > me.z - 0.4) { fd = d; foe = q; } }
+    if (foe) { b.punchT = (b.punchT || 0) - dt;
+      if (b.punchT <= 0 && rng() < dt * 2.2 * (D.aggro ?? 1)) { b.punchT = 0.9 + rng() * 0.8; b.punchHold = 0.12 + rng() * 0.35; b.punchSeq = (b.punchSeq || 0) + 1; }
+      if ((b.punchHold || 0) > 0) { b.punchHold -= dt; inp.aimYaw = Math.atan2(foe.x - me.x, foe.z - me.z); inp.attack = true; inp.attackSeq = b.punchSeq; } }
+  }
 }
 
 // ========================================================================================================
@@ -785,6 +794,7 @@ export function rank2(round) {
   if (round.mode === 'chairs') { rs.sort((a, b) => ((b.pid === round.winnerPid) - (a.pid === round.winnerPid)) || ((b.outCycle ?? 99) - (a.outCycle ?? 99)) || (avgReact(a) - avgReact(b))); rs.forEach((r) => { r.score = r.stats.survived || 0; }); }
   else if (round.mode === 'mine') { rs.sort((a, b) => ((b.stats.finished || 0) - (a.stats.finished || 0)) || (a.stats.finished && b.stats.finished ? a.stats.time - b.stats.time : (b.stats.prog || 0) - (a.stats.prog || 0))); rs.forEach((r) => { r.score = Math.round(100 * (r.stats.prog || 0)); }); }
   else if (round.mode === 'parkour') { rs.sort((a, b) => ((b.stats.finished || 0) - (a.stats.finished || 0)) || (a.stats.finished && b.stats.finished ? a.stats.time - b.stats.time : (b.stats.prog || 0) - (a.stats.prog || 0)) || (a.stats.falls - b.stats.falls)); rs.forEach((r) => { r.score = Math.round(100 * (r.stats.prog || 0)); }); }
+  else if (round.mode === 'train') rankTrain(round, rs);
   else rs.sort((a, b) => b.score - a.score);
   rs.forEach((r, i) => { r.rank = i + 1; });
   return rs;

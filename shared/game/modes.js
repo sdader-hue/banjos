@@ -10,6 +10,7 @@ import { MODES2, ARENA_OF, createChairs, tickChairs, chairsBot, createQuilles, t
 import { createJoute, tickJoute, jouteBot } from './joute.js';
 import { createLasso, tickLasso, lassoBot } from './lasso.js';
 import { createDiligence, tickDiligence, diligenceBot } from './diligence.js';
+import { createTrain, tickTrain, trainBot } from './train.js';
 export { ARENA_OF } from './modes2.js';
 
 export const MODES = {
@@ -32,17 +33,11 @@ MODES.koth.keys = MODES.dm.keys;
 MODES.pigeon.keys = { pc: 'Tireur : souris pour viser, clic gauche maintenu puis relâché pour lancer', touch: 'Tireur : glisser pour viser, maintenir Lancer puis relâcher · Pigeon : joystick, Courir, Saut' };
 export const ORDER = ['dm', 'koth', 'pigeon'];
 // (le Train de la mine est mis de côté : il sera refait plus tard d'après un fichier fourni ; son code reste en place)
-// tirage habituel : 3 épreuves parmi ces 7 (Chaise musicale et Parkour sont mis de côté ; leur code reste en place)
-export const ALL_MODES = ['dm', 'pigeon', 'koth', 'quilles', 'diligence', 'lasso', 'joute'];
-export const NEW_MODES = ['quilles', 'diligence', 'lasso', 'joute'];
+// tirage habituel : 3 épreuves parmi ces 8 (Train fou ajouté le 10 décembre) (Chaise musicale et Parkour sont mis de côté ; leur code reste en place)
+export const ALL_MODES = ['dm', 'pigeon', 'koth', 'quilles', 'diligence', 'lasso', 'joute', 'train'];
+export const NEW_MODES = ['quilles', 'diligence', 'lasso', 'joute', 'train'];
 // tirage au hasard de n épreuves (mélange équitable)
 export function drawModes(n = 3, rnd = Math.random) { const a = [...ALL_MODES]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a.slice(0, n); }
-// composition choisie (solo ou salon en ligne) : ['lasso', '?', 'joute'] -> les cases « au hasard » piochent parmi les épreuves pas encore prises
-export function fillModes(sel, n = 3, rnd = Math.random) {
-  const want = Array.from({ length: n }, (_, i) => (ALL_MODES.includes(sel?.[i]) ? sel[i] : null)), out = [];
-  for (const m of want) { if (m) { out.push(m); continue; } const free = ALL_MODES.filter((x) => !want.includes(x) && !out.includes(x)), pool = free.length ? free : ALL_MODES; out.push(pool[Math.floor(rnd() * pool.length)]); }
-  return out;
-}
 export const RANK_POINTS = [10, 7, 5, 4, 3, 2, 1, 1];
 export const DIFFICULTY = {
   facile: { name: 'Facile', aggro: 0.55, wait: 1.8, aim: 0.45, drink: 1.3 },
@@ -87,7 +82,7 @@ export function createRound(sim, R, { mode, players, difficulty = 'normal', turn
       const rec = { pid: p.id, name: o.name, h, bot: !!p.bot, i, stats: { elims: 0, deaths: 0, dmg: 0, hits: 0 }, score: 0, outT: null };
       round.players.push(rec); round.byIdx.set(h.index, rec); return h;
     };
-    ({ chairs: createChairs, quilles: createQuilles, parkour: createParkour, mine: createMine, joute: createJoute, lasso: createLasso, diligence: createDiligence })[mode](sim, R, round, players, rng, D, addPlayer);
+    ({ chairs: createChairs, quilles: createQuilles, parkour: createParkour, mine: createMine, joute: createJoute, lasso: createLasso, diligence: createDiligence, train: createTrain })[mode](sim, R, round, players, rng, D, addPlayer);
     round.M = M; return round;
   }
   let spots;
@@ -238,6 +233,7 @@ export function tickRound(round, sim, dt, rng = Math.random) {
   else if (round.mode === 'joute') tickJoute(round, sim, dt, rng);
   else if (round.mode === 'lasso') tickLasso(round, sim, dt, rng);
   else if (round.mode === 'diligence') tickDiligence(round, sim, dt, rng);
+  else if (round.mode === 'train') tickTrain(round, sim, dt, rng);
   else if (round.mode === 'dm') tickDM(round, sim);
   else if (round.mode === 'koth') tickKOTH(round, sim, dt);
   else tickPigeon(round, sim, dt, rng);
@@ -352,6 +348,7 @@ export function modeBotThink(h, sim, round, dt, rng = Math.random) {
   if (round.mode === 'joute') return jouteBot(h, sim, round, dt, rng, D);
   if (round.mode === 'lasso') return lassoBot(h, sim, round, dt, rng, D);
   if (round.mode === 'diligence') return diligenceBot(h, sim, round, dt, rng, D);
+  if (round.mode === 'train') return trainBot(h, sim, round, dt, rng, D);
   if (round.mode === 'dm') return botThink(h, null, dt, rng, sim);
   if (round.mode === 'koth') return kothBot(h, sim, round, dt, rng, D);
   return pigeonBot(h, sim, round, dt, rng, D);

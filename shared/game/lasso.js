@@ -16,7 +16,7 @@ import { CORRAL, RANCH, FENCE_BIT } from '../sim/arenas.js';
 import { createHorse, stepHorse, shakeHorse, HORSE } from '../sim/horse.js';
 import { mount, placeHorse, makePick, pickPoint, PICK } from './joute.js';
 
-export const LASSO_MODE = { id: 'lasso', name: 'Attrape-moi au lasso', duration: 180, card: 'Cavaliers au lasso contre piétons à la pioche', len: '3 min',
+export const LASSO_MODE = { id: 'lasso', name: 'Attrape-moi au lasso', duration: 90, card: 'Cavaliers au lasso contre piétons à la pioche', len: '1 min 30',   // (9 déc. : 3 min → 1 min 30)
   goal: 'Cavaliers : capture le plus de piétons possible avant la fin du temps. Piétons : faites tomber les cavaliers et mettez-les KO à la pioche — quand tous sont KO, la partie s’arrête.',
   brief: ['Les rôles tournent à chaque manche : 1 cavalier pour 3 piétons.',
     'CAVALIER — clic maintenu : le lasso tourne (plus longtemps = plus loin), relâche pour lancer. Ramène tes prises dans l’enclos : un nouveau lasso à chaque prise validée (3 au plus).',

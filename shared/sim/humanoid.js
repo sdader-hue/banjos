@@ -1549,7 +1549,7 @@ export class Humanoid {
     { const Jh = Math.hypot(impulse.x, impulse.z) || 1, k = CFG.hitTwist * Math.min(1, Jh / 300), sgn = this.rng() < 0.5 ? -1 : 1;
       this.parts.chest.rb.applyTorqueImpulse({ x: impulse.z / Jh * k * 6, y: sgn * k * 4, z: -impulse.x / Jh * k * 6 }, true);
       if (part === 'head') this.parts.head.rb.applyTorqueImpulse({ x: impulse.z / Jh * k * 1.2, y: sgn * k * 0.8, z: -impulse.x / Jh * k * 1.2 }, true); }
-    this.hp = Math.max(0, this.hp - dmg);
+    this.hp = Math.max(this.noKO ? 1 : 0, this.hp - dmg);   // (noKO : on peut tomber, jamais être assommé — coureurs des Quilles)
     this.energy = Math.max(0, this.energy - dmg * CFG.hitEnergyLoss);   // encaisser fatigue
     const J = Math.hypot(impulse.x, impulse.y, impulse.z);
     this.lastImpact = { J, t: this.t };

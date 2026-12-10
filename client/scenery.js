@@ -247,6 +247,32 @@ KINDS.shack = (d) => { const K = new Kit(d.seed || 73), [w, dd] = d.size || [4, 
   return K.mesh(d); };
 // tas de minerai et wagonnet décoratif sur un bout de rails
 KINDS.rails = (d) => { const K = new Kit(d.seed || 75), L = d.len || 6; for (const s of [-0.36, 0.36]) K.box(0.06, 0.08, L, 0x5a5650, { p: [s, 0.12, 0] }); for (let z = -L / 2 + 0.3; z < L / 2; z += 0.6) K.box(1.0, 0.08, 0.16, 0x4a3424, { p: [0, 0.05, z], rot: [0, (K.r() - 0.5) * 0.1, 0] }); return K.mesh(d); };
+// voie ferrée à écartement normal (carte du désert) : ballast, traverses, deux rails ; tronçon de len m en pente (pitch)
+KINDS.railway = (d) => { const K = new Kit(d.seed || 76), L = d.len || 8, tp = Math.tan(d.pitch || 0), y = (z) => z * tp;
+  K.put(new THREE.BoxGeometry(3.4, 0.3, L).applyMatrix4(new THREE.Matrix4().makeShear(0, 0, 0, tp, 0, 0)), 0x8a7a68, { p: [0, -0.32, 0], jit: 0.05 });
+  for (let z = -L / 2 + 0.33; z < L / 2; z += 0.66) K.box(2.6, 0.14, 0.24, lerpC(0x4a3424, 0x5e4430, K.r()), { p: [0, y(z) - 0.12, z], rot: [0, (K.r() - 0.5) * 0.06, 0] });
+  for (const s of [-0.72, 0.72]) K.beam([s, y(-L / 2) + 0.02, -L / 2], [s, y(L / 2) + 0.02, L / 2], 0.09, 0x6a6660);
+  const g = K.mesh({ pos: d.pos }); g.rotation.y = d.yaw || 0; return g; };
+// pont à chevalets (une travée de len m à partir de pos, rails à pos.y) : tablier, longerons, palée de poteaux évasés jusqu'au sol (h m)
+KINDS.trestle = (d) => { const K = new Kit(d.seed || 78), L = d.len || 8, h = d.h || 10, tp = Math.tan(d.pitch || 0), W0 = 1.7;
+  for (const s of [-1, 1]) K.beam([s * 1.2, -0.55, 0], [s * 1.2, L * tp - 0.55, L], 0.32, WOOD_D);
+  K.beam([0, -0.5, 0], [0, L * tp - 0.5, L], 0.3, WOOD);
+  for (const s of [-1, 1]) K.beam([s * 1.75, 0.35, 0], [s * 1.75, L * tp + 0.35, L], 0.08, WOOD_L);
+  for (const s of [-1, 1]) for (let z = 0; z < L; z += 2) K.box(0.08, 0.5, 0.08, WOOD_L, { p: [s * 1.75, z * tp + 0.1, z] });
+  const spread = (y) => W0 + (y / h) * h * 0.14;
+  if (d.noLegs) { const g = K.mesh({ pos: d.pos }); g.rotation.y = d.yaw || 0; return g; }
+  for (const s of [-1, 1]) for (const k of [0.35, 1]) K.beam([s * W0 * k, -0.7, 0], [s * spread(h) * k, -h, 0], 0.26, WOOD_D);
+  for (let y = 3; y < h - 0.5; y += 3.5) { K.beam([-spread(y), -y, 0], [spread(y), -y, 0], 0.16, WOOD); if (y + 3.5 < h) for (const s of [-1, 1]) K.beam([s * spread(y), -y, 0], [-s * spread(y + 3.5), -y - 3.5, 0], 0.12, WOOD); }
+  K.box(2 * spread(h) + 0.8, 0.5, 1.0, 0x8a8478, { p: [0, -h + 0.1, 0] });
+  const g = K.mesh({ pos: d.pos }); g.rotation.y = d.yaw || 0; return g; };
+// portail de tunnel taillé dans la roche : piédroits et linteau en moellons, cadre de bois, bouche noire (le train et les joueurs passent dessous)
+KINDS.portal = (d) => { const K = new Kit(d.seed || 80), w = d.w || 5.6, h = d.h || 6.6, S = 0x9a8a78;
+  for (const s of [-1, 1]) { K.box(1.4, h + 1, 1.6, S, { p: [s * (w / 2 + 0.7), (h + 1) / 2 - 0.5, 0], jit: 0.08 }); K.box(2.6, h * 0.7, 2.4, 0x9a5a3c, { p: [s * (w / 2 + 2.6), h * 0.35 - 0.5, -0.6], jit: 0.1 }); }
+  K.box(w + 2.8, 1.4, 1.6, S, { p: [0, h + 0.7, 0], jit: 0.08 }); K.box(w + 6, 2.6, 3, 0x9a5a3c, { p: [0, h + 2.6, -0.8], jit: 0.1 });
+  for (const s of [-1, 1]) K.box(0.3, h, 0.3, WOOD_D, { p: [s * (w / 2 - 0.15), h / 2, 0.85] }); K.box(w, 0.32, 0.34, WOOD_D, { p: [0, h - 0.16, 0.85] });
+  K.box(w, h, 0.2, 0x0c0806, { p: [0, h / 2, -1.6], jit: 0 }); K.box(w, 0.2, 3.4, 0x0c0806, { p: [0, h, -0.2], jit: 0 });
+  for (const s of [-1, 1]) K.box(0.2, h, 3.4, 0x14100c, { p: [s * w / 2, h / 2, -0.2], jit: 0 });
+  const g = K.mesh({ pos: d.pos }); g.rotation.y = d.yaw || 0; return g; };
 KINDS.orecart = (d) => { const K = new Kit(d.seed || 77); K.box(0.9, 0.6, 1.3, 0x5a4a3a, { p: [0, 0.6, 0] }); K.box(0.95, 0.06, 1.35, IRON, { p: [0, 0.92, 0] }); for (const s of [-1, 1]) for (const z of [-0.4, 0.4]) K.cyl(0.18, 0.18, 0.08, 8, IRON, { p: [s * 0.4, 0.2, z], rot: [0, 0, Math.PI / 2] });
   for (let i = 0; i < 6; i++) K.ico(0.2, lerpC(0x6a625a, 0xa08040, K.r() * 0.5), { p: [(K.r() - 0.5) * 0.5, 0.95 + K.r() * 0.1, (K.r() - 0.5) * 0.9] }); return K.mesh(d); };
 KINDS.timber = (d) => { const K = new Kit(d.seed || 79), w = d.w || 3, h = d.h || 3; for (const s of [-1, 1]) K.box(0.28, h, 0.28, WOOD_D, { p: [s * w / 2, h / 2, 0] }); K.box(w + 0.6, 0.3, 0.32, WOOD_D, { p: [0, h + 0.15, 0] }); for (const s of [-1, 1]) K.beam([s * w / 2, h - 0.6, 0], [s * (w / 2 - 0.6), h, 0], 0.16, WOOD); K.box(0.2, 0.28, 0.2, 0x2a2420, { p: [0, h - 0.2, 0.22] }); K.box(0.14, 0.2, 0.14, 0xffc860, { p: [0, h - 0.2, 0.22], glow: true }); return K.mesh(d); };
@@ -322,7 +348,7 @@ KINDS.house = (d) => {
   else if (r() < 0.5) K.cyl(0.07, 0.07, 0.7, 6, IRON, { p: [x0 + 0.3, h + 0.35, z0 + 0.3] });
   // arrière-cour : quelques planches plus sombres au pied du mur (soubassement)
   K.box(w + 0.04, 0.3, dd + 0.04, lerpC(trim, 0x2a1a10, 0.3), { p: [cx, 0.15, cz] });
-  return K.mesh({ shadow: true });
+  return K.mesh({ shadow: true, pos: d.base != null ? [0, d.base, 0] : undefined });   // (base : altitude du sol, carte du désert)
 };
 
 export function sceneryMesh(d) { const f = KINDS[d.kind]; return f ? f(d) : null; }

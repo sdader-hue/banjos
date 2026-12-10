@@ -1,4 +1,3 @@
-import { cleanInput } from '../shared/net/proto.js';
 // Connexion au serveur de jeu (WebSocket) : création / rejoindre une partie privée, reconnexion automatique.
 export function defaultServer() {
   try { const saved = localStorage.getItem('baffes.server'); if (saved) return saved; } catch (_) {}
@@ -33,12 +32,7 @@ export class NetClient {
     };
     ws.onerror = () => { if (!this.code) this.h.error?.('Impossible de joindre le serveur de jeu à cette adresse.'); };
   }
-  send(m) {
-    // hôte : ses propres commandes vont directement à la partie qu'il fait tourner (pas d'aller-retour par le serveur)
-    if (this.local) { if (m.t === 'input') return this.local.setInput(this.you.id, cleanInput(m.i)); if (m.t === 'next' || m.t === 'again') return this.local.cmd(m.t); if (m.t === 'lobby') return this.local.cmd('lobby'); }
-    if (this.ws && this.ws.readyState === 1) this.ws.send(JSON.stringify(m));
-  }
-  sendRaw(data) { if (this.ws && this.ws.readyState === 1) this.ws.send(data); }
+  send(m) { if (this.ws && this.ws.readyState === 1) this.ws.send(JSON.stringify(m)); }
   create(outfit) { this.outfit = outfit; const go = () => this.send({ t: 'create', outfit }); if (this.ws.readyState === 1) go(); else this.pending = go; }
   join(code, outfit) { this.outfit = outfit; const go = () => this.send({ t: 'join', code, outfit, token: savedToken(code) }); if (this.ws.readyState === 1) go(); else this.pending = go; }
   close() { this.closed = true; try { this.send({ t: 'leave' }); this.ws.close(); } catch (_) {} }

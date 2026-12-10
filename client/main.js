@@ -13,6 +13,8 @@ import { Fx, pickWord, WORDS, headHit, headUpdate } from './fx.js';
 import { SoundEngine } from './audio.js';
 import BANJO_MP3 from './banjo_mp3.js';
 import { createRound, tickRound, modeBotThink, ARENA_OF, activeZone } from '../shared/game/modes.js';
+import { desertY as desertYc } from '../shared/sim/desertmap.js';
+import { TRAIN, trainFrame, mapPoint, frameQuat } from '../shared/game/train.js';
 import { isTouch, touch, initTouch, touchTick } from './touch.js';
 import { killcamsOn } from './prefs.js';
 import { GameFlow, loadOutfit } from './game.js';
@@ -181,6 +183,9 @@ function geomFor(shape, size) {
   return facetUV(new THREE.IcosahedronGeometry(size[0], 0));
 }
 const viewRoot = new THREE.Group(); scene.add(viewRoot);
+// effets visuels (sang, bulles, échardes, poussière) : dans le repère de la simulation ; au Train fou, ce groupe est replacé
+// sur la voie du désert au niveau du joueur (trainMapView)
+const fxRoot = new THREE.Group(); scene.add(fxRoot);
 let lampCount = 0;
 // enseignes et affiches western (texte peint)
 function signMesh(d) {
@@ -301,7 +306,7 @@ function buildViews() {
       if (p.name === 'head') { if (P.hat) { P.hat.updateMatrix(); const hl = P.hat.children.map((m) => { m.updateMatrix(); return { mesh: m, m4: P.hat.matrix.clone().multiply(m.matrix) }; }); h.view.headNode.remove(P.hat); for (const m of mergeMeshes(hl)) h.view.headNode.add(m); } mergeIn(h.view.headNode); }
       else mergeIn(g);
       for (const m of g.children) m.userData = { rb: p.rb, human: h, part: p.name };
-      viewRoot.add(g); bodyViews.push({ mesh: g, rb: p.rb }); h.view.groups[p.name] = p.name === 'head' ? h.view.headNode : g;
+      viewRoot.add(g); bodyViews.push({ mesh: g, rb: p.rb, human: h }); h.view.groups[p.name] = p.name === 'head' ? h.view.headNode : g;
     }
     // jauges au-dessus de la tête (combattants seulement)
     const bg = new THREE.Mesh(new THREE.PlaneGeometry(0.44, 0.045), new THREE.MeshBasicMaterial({ color: 0x111111, depthTest: false, fog: false }));
@@ -429,12 +434,12 @@ let envKind = 'saloon';
 function applyEnvironment() {
   const out = sim.arena !== 'saloon', O = sim.outdoor || {}; envKind = sim.arena;
   floor.visible = ceiling.visible = !out; ground.visible = out;
-  camera.far = out ? 320 : 100; camera.updateProjectionMatrix();
-  if (out) { ground.material.color.set(0xe8e0d4); ground.position.set(sim.arena === 'town' ? 30 : 0, sim.arena === 'bowling' ? -0.95 : sim.arena === 'mine' ? -0.2 : sim.arena === 'canyon' ? -45 : 0, sim.arena === 'mine' ? 240 : 15); ground.material.color.set(sim.arena === 'bowling' ? 0xd8b8a0 : sim.arena === 'mine' ? 0x8a9a60 : 0xe8e0d4); scene.background = new THREE.Color(O.sky ?? 0xe8b884); scene.fog = new THREE.Fog(O.sky ?? 0xe8b884, O.fog?.[0] ?? 40, O.fog?.[1] ?? 120); sun.intensity = 2.4; renderer.toneMappingExposure = 1.0; }
+  camera.far = out ? (O.far ?? 320) : 100; camera.updateProjectionMatrix();
+  if (out) { ground.material.color.set(0xe8e0d4); ground.position.set(sim.arena === 'town' ? 30 : 0, sim.arena === 'bowling' ? -0.95 : sim.arena === 'mine' ? -0.2 : sim.arena === 'canyon' ? -45 : sim.arena === 'desert' ? -3 : 0, sim.arena === 'mine' ? 240 : 15); ground.material.color.set(sim.arena === 'bowling' ? 0xd8b8a0 : sim.arena === 'mine' ? 0x8a9a60 : 0xe8e0d4); scene.background = new THREE.Color(O.sky ?? 0xe8b884); scene.fog = new THREE.Fog(O.sky ?? 0xe8b884, O.fog?.[0] ?? 40, O.fog?.[1] ?? 120); sun.intensity = 2.4; renderer.toneMappingExposure = 1.0; }
   else { scene.background = new THREE.Color(0x120c08); scene.fog = new THREE.Fog(0x1e140c, 13, 32); sun.intensity = 1.5; renderer.toneMappingExposure = 1.15; sun.position.set(-SUN_DIR.x * 16, -SUN_DIR.y * 16, -SUN_DIR.z * 16); sun.target.position.set(0, 0, 0); }
 }
 // dehors : le soleil (et son cadre d'ombres) suit le joueur
-function followSun(p) { if (envKind === 'saloon') return; const y = envKind === 'mine' ? p.y : 0; sun.target.position.set(p.x, y, p.z); sun.position.set(p.x - SUN_DIR.x * 16, y - SUN_DIR.y * 16, p.z - SUN_DIR.z * 16); }
+function followSun(p) { if (envKind === 'saloon') return; const y = envKind === 'mine' || envKind === 'desert' || envKind === 'train' ? p.y : 0; sun.target.position.set(p.x, y, p.z); sun.position.set(p.x - SUN_DIR.x * 16, y - SUN_DIR.y * 16, p.z - SUN_DIR.z * 16); }
 // sol naturel (canyon) : la grille de hauteurs de la physique, en facettes, couleurs selon la pente et le creux de la piste
 // Train de la mine : le ruban de la piste (chaussée de terre battue, talus herbeux et rocheux)
 function ribbonMesh(Rb) {
@@ -483,10 +488,22 @@ function terrainMesh(T) {
   const { nr, nc, H, x0, z0, step } = T, pos = [], col = [], idx = [], c = new THREE.Color(), O = sim.outdoor?.terrainColors || {};
   const lane = new THREE.Color(O.lane ?? 0xd09a62), bank = new THREE.Color(O.bank ?? 0xa8643c), pit = new THREE.Color(O.pit ?? 0x9a6a44);
   const hAt = (i, j) => H[i + j * (nr + 1)];
+  // carte du désert : sable en bas, ocre puis roche rouge striée sur les pentes et en altitude ; le chemin de la manche en terre
+  // battue claire (masque tracé le long de sim.route), la voie ferrée en ballast gris
+  let way = null;
+  if (T.desert) { way = new Float32Array((nr + 1) * (nc + 1)); const mark = (x, z, rad, v) => { const ci = Math.round((z - z0) / step), cj = Math.round((x - x0) / step), k = Math.ceil(rad / step) + 1;
+      for (let i = ci - k; i <= ci + k; i++) for (let j = cj - k; j <= cj + k; j++) { if (i < 0 || j < 0 || i > nr || j > nc) continue; const d = Math.hypot(x0 + j * step - x, z0 + i * step - z), w = MM.clamp((rad + 1.2 - d) / 2.4, 0, 1) * v; const q = i + j * (nr + 1); if (Math.abs(w) > Math.abs(way[q])) way[q] = w; } };
+    if (sim.route) for (let s = 0; s <= sim.route.L; s += 2) { const a = sim.route.at(s); mark(a.x, a.z, sim.route.W(s) - 0.6, 1); }
+    if (sim.rail) for (let s = 0; s <= sim.rail.L; s += 2) { const a = sim.rail.at(s); if (Math.abs(a.y - desertYc(a.x, a.z)) < 1.5) mark(a.x, a.z, 2.2, -1); } }
+  const sand = new THREE.Color(0xd6a46a), ochre = new THREE.Color(0xc07a48), red = new THREE.Color(0x9a4a30), dirt = new THREE.Color(0xe0bc88), ballast = new THREE.Color(0x8a7c6c);
   for (let i = 0; i <= nr; i++) for (let j = 0; j <= nc; j++) {
     const x = x0 + j * step, z = z0 + i * step, y = hAt(i, j); pos.push(x, y, z);
     const sx = (hAt(i, Math.min(nc, j + 1)) - hAt(i, Math.max(0, j - 1))) / (2 * step), sz = (hAt(Math.min(nr, i + 1), j) - hAt(Math.max(0, i - 1), j)) / (2 * step), steep = MM.clamp(Math.hypot(sx, sz) * 1.6 - 0.15, 0, 1);
-    c.copy(z < 0 ? pit : lane).lerp(bank, steep); const n = 0.92 + 0.16 * (((i * 73856093) ^ (j * 19349663)) % 97) / 97; c.multiplyScalar(n); col.push(c.r, c.g, c.b);
+    const n = 0.92 + 0.16 * (((i * 73856093) ^ (j * 19349663)) % 97) / 97;
+    if (T.desert) { const sl = Math.hypot(sx, sz); c.copy(sand).lerp(ochre, MM.clamp(sl * 1.4 - 0.2, 0, 1)).lerp(red, MM.clamp(sl * 1.1 - 0.55, 0, 1) * (0.75 + 0.25 * Math.sin(y * 0.9 + Math.sin(y * 0.23) * 3)));
+      c.lerp(ochre, MM.clamp(y / 130, 0, 1) * 0.25); const w = way[i + j * (nr + 1)]; if (w > 0) c.lerp(dirt, w * 0.75); else if (w < 0) c.lerp(ballast, -w * 0.8); }
+    else c.copy(z < 0 ? pit : lane).lerp(bank, steep);
+    c.multiplyScalar(n); col.push(c.r, c.g, c.b);
   }
   for (let i = 0; i < nr; i++) for (let j = 0; j < nc; j++) { const a = i * (nc + 1) + j, b = a + 1, d = a + nc + 1, e = d + 1; idx.push(a, d, b, b, d, e); }
   let g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3)); g.setIndex(idx); g = g.toNonIndexed(); g.computeVertexNormals();
@@ -497,7 +514,7 @@ function compoundView(o) { const g = new THREE.Group(); for (const c of o.cols) 
     if (c.look === 'rock') { const m = rockMesh(c.size, c.color ?? 0x9a7a62, (o.nid || 1) * 7 + 3).children[0]; if (c.off) m.position.set(...c.off); m.castShadow = m.receiveShadow = true; g.add(m); continue; }
     const lit = o.lamp && c.color === 0xfff0c8;
     const m = new THREE.Mesh(geomFor(c.shape, c.size), lit ? new THREE.MeshBasicMaterial({ color: 0xfff2c0 }) : mat(c.color ?? 0x888888, o.kind === 'piano' ? { rough: 0.35, hi: 0.35 } : (o.kind === 'verre' || o.kind === 'bouteille') ? { rough: 0.25, hi: 0.45 } : {}));
-    if (c.off) m.position.set(...c.off); if (c.rotY) m.rotation.y = c.rotY; if (c.rotZ) m.rotation.z = c.rotZ; m.castShadow = m.receiveShadow = true; g.add(m); }
+    if (c.off) m.position.set(...c.off); if (c.rotX) m.rotation.x = c.rotX; if (c.rotY) m.rotation.y = c.rotY; if (c.rotZ) m.rotation.z = c.rotZ; m.castShadow = m.receiveShadow = true; g.add(m); }
     if (g.children.length > 1) { const list = g.children.map((m) => { m.updateMatrix(); return { mesh: m, m4: m.matrix }; }); g.clear(); for (const m of mergeMeshes(list)) g.add(m); }
     return g; }
 // objets apparus (débris, verres servis) ou disparus (meubles cassés) : on suit la simulation
@@ -604,6 +621,12 @@ function soundEvent(ev) {
   else if (ev.type === 'vomit') { const h = sim.humans[ev.who]; if (h) snd.vomit(P3(h.parts.head.rb.translation())); }
   else if (ev.type === 'throw') { const h = sim.humans[ev.who]; if (h) snd.whoosh(P3(h.parts.chest.rb.translation()), ev.power || 0.5); }
   else if (ev.type === 'jouteGo') snd.bell(null, 0.6);
+  // Train fou : grincements avant le détachement, choc de l'attelage qui lâche, toit balayé par un tunnel, chute
+  else if (ev.type === 'trainWarn') { snd.metalHit(null, 0.45, 3); setTimeout(() => snd.metalHit(null, 0.35, 2), 420); setTimeout(() => snd.metalHit(null, 0.5, 3), 1100); }
+  else if (ev.type === 'trainCut') { snd.metalHit(null, 1, 8); snd.woodBreak(null, 0.5); setTimeout(() => snd.metalHit(null, 0.7, 5), 180); }
+  else if (ev.type === 'tunnelHit') { const h = sim.humans[ev.who]; if (h) { snd.bodyFall(P3(h.parts.head.rb.translation()), 1); snd.shout(P3(h.parts.head.rb.translation()), 'fear', h.index % 5 === 3); } }
+  else if (ev.type === 'trainOut') { const h = sim.humans[ev.who]; if (h) snd.shout(P3(h.parts.head.rb.translation()), 'fear', h.index % 5 === 3); }
+  else if (ev.type === 'trainWin') snd.bell(null, 0.8);
   else if (ev.type === 'dismember') { const h = sim.humans[ev.who];
     if (h?.view) { for (const pn of ['uarm' + ev.side, 'farm' + ev.side]) { const g = h.view.groups[pn]; if (g) g.visible = false; } const it = h.view['item' + ev.side]; if (it) it.visible = false; }
     if (FX_ON && h) { const sh = h.parts.chest.rb, sd = ev.side === 'L' ? 1 : -1, dir = new THREE.Vector3(ev.dir.x, 0.5, ev.dir.z);
@@ -812,7 +835,7 @@ function dust(pos, n = 8, k = 1, color = 0xc9a77a) {
   if (!pos) return; n = Math.min(n, 60 - Math.floor(dustPuffs.length / 6));
   for (let i = 0; i < n; i++) { if (dustPuffs.length > 320) { const o = dustPuffs.shift(); scene.remove(o.s); o.s.material.dispose(); }
     const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: dustTex, color, transparent: true, opacity: 0.55, depthWrite: false })); const sz = (0.5 + Math.random() * 0.7) * k;
-    s.position.set(pos.x + (Math.random() - 0.5) * 0.8 * k, pos.y + Math.random() * 0.4, pos.z + (Math.random() - 0.5) * 0.8 * k); s.scale.setScalar(sz); scene.add(s);
+    s.position.set(pos.x + (Math.random() - 0.5) * 0.8 * k, pos.y + Math.random() * 0.4, pos.z + (Math.random() - 0.5) * 0.8 * k); s.scale.setScalar(sz); fxRoot.add(s);
     dustPuffs.push({ s, v: new THREE.Vector3((Math.random() - 0.5) * 2.2 * k, 0.4 + Math.random() * 1.3 * k, (Math.random() - 0.5) * 2.2 * k), t: 0, T: 1.2 + Math.random() * 1.4 * k, sz }); } }
 function updateDustPuffs(dt) {
   for (let i = dustPuffs.length - 1; i >= 0; i--) { const o = dustPuffs[i]; o.t += dt; o.v.multiplyScalar(Math.exp(-dt * 1.6)); o.s.position.addScaledVector(o.v, dt);
@@ -826,7 +849,7 @@ function updateDustPuffs(dt) {
 }
 let dustAcc = 0;
 // (le score des coups - la puissance réelle de l'impact au-dessus de celui qui encaisse - reste affiché : c'est une info de jeu)
-const fxReal = new Fx(scene, floorAt);
+const fxReal = new Fx(fxRoot, floorAt);
 const fx = FX_ON ? fxReal : new Proxy({ decals: [] }, { get: (t, k) => (k in t ? t[k] : k === 'score' ? fxReal.score.bind(fxReal) : k === 'update' ? fxReal.update.bind(fxReal) : () => 0) });
 fx.clearDecals = () => { for (const d of fx.decals) scene.remove(d); fx.decals.length = 0; };
 buildViews();
@@ -952,7 +975,7 @@ function spawnShards(ev) {
   if (!FX_ON) return;
   for (let i = 0; i < 12; i++) {
     const m = new THREE.Mesh(new THREE.TetrahedronGeometry(0.025 + Math.random() * 0.02), new THREE.MeshStandardMaterial({ color: ev.color ?? 0x2e6b2e, transparent: true, opacity: 0.85, flatShading: true }));
-    m.position.set(ev.pos.x, ev.pos.y, ev.pos.z); scene.add(m);
+    m.position.set(ev.pos.x, ev.pos.y, ev.pos.z); fxRoot.add(m);
     shards.push({ m, v: new THREE.Vector3((Math.random() - 0.5) * 4, Math.random() * 3, (Math.random() - 0.5) * 4), t: 2.5 });
   }
   fx.bubble('Schling !', new THREE.Vector3(ev.pos.x, ev.pos.y, ev.pos.z), { kind: 'impact', power: 0.45, color: '#bff0ff' });
@@ -962,7 +985,7 @@ function spawnText(txt, pos, color) {
   const cv = document.createElement('canvas'); cv.width = 256; cv.height = 96; const g = cv.getContext('2d');
   g.font = 'bold 54px system-ui, sans-serif'; g.textAlign = 'center'; g.lineWidth = 8; g.strokeStyle = '#000'; g.strokeText(txt, 128, 66); g.fillStyle = color; g.fillText(txt, 128, 66);
   const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(cv), depthTest: false, transparent: true }));
-  sp.scale.set(0.5, 0.19, 1); sp.position.set(pos.x, pos.y + 0.6, pos.z); sp.renderOrder = 30; scene.add(sp); hitFx.push({ obj: sp, t: 1.0, T: 1.0 });
+  sp.scale.set(0.5, 0.19, 1); sp.position.set(pos.x, pos.y + 0.6, pos.z); sp.renderOrder = 30; fxRoot.add(sp); hitFx.push({ obj: sp, t: 1.0, T: 1.0 });
 }
 // point du monde -> repère local d'une partie du corps (position, normale vers l'extérieur)
 function toLocal(rb, P) { const t = rb.translation(), q = rb.rotation(); const qi = new THREE.Quaternion(q.x, q.y, q.z, q.w).invert(); const lp = new THREE.Vector3(P.x - t.x, P.y - t.y, P.z - t.z).applyQuaternion(qi); const ln = lp.lengthSq() > 1e-6 ? lp.clone().normalize() : new THREE.Vector3(0, 0, 1); return { lp, ln }; }
@@ -1051,7 +1074,7 @@ aimRing.rotation.x = -Math.PI / 2; aimRing.renderOrder = 16; aimRing.visible = f
 const aimArrow = new THREE.Mesh(new THREE.ConeGeometry(0.18, 1.2, 3), new THREE.MeshBasicMaterial({ color: 0xffaa33, transparent: true, opacity: 0.75, depthTest: false }));
 aimArrow.renderOrder = 16; aimArrow.visible = false;
 function updateGrabHint() {
-  if (!grabRing.parent) { scene.add(grabRing); scene.add(aimRing); scene.add(aimArrow); }
+  if (!grabRing.parent) { fxRoot.add(grabRing); fxRoot.add(aimRing); fxRoot.add(aimArrow); }
   let best = null;
   const nHold = player.arms.filter((a) => a.hold).length;
   if (!player.carry && nHold < 2 && player.state === 'debout') { const f = sim.nearestGrabbable(player); if (f && (f.o.mass < 2 || !nHold)) best = f; }
@@ -1379,6 +1402,7 @@ function updateKeys() {
   const md = round?.mode, rec = round?.players.find((r) => r.h === p);
   const pkA = md === 'parkour' ? round.pk?.A : null;
   if (p.state === 'au sol' && !p.ko && !(md === 'parkour' && pkA?.rec.h !== p)) rows = [K('Clic G / F', 'se relever', true), K('ZQSD', 'ramper')];
+  else if (md === 'train') rows = [K('ZQSD', 'se déplacer'), K('Maj', 'courir'), K('Espace', 'sauter · devant un rebord : s’agripper et se hisser', true), K('Clic G', 'frapper'), K('Clic D', 'saisir'), K('F', 'coup de pied')];
   else if (md === 'diligence') rows = rec?.team === 'cocher' ? [K('Z / ↑', 'fouetter (accélérer)'), K('S / ↓ / Espace', 'freiner'), K('Q / D', 'diriger l’attelage'), K('À pied', 'approche-toi du banc pour y remonter', true)] : [K('Z / S / Q / D', 'cheval'), K('Clic G', 'maintenir : armer la pioche, relâcher : frapper (roues, caisse, chevaux, conducteur)', true)];
   else if (md === 'lasso' && rec?.team === 'pied' && !rec.caught) rows = [K('Z / Q / S / D', 'courir'), K('Maj', 'sprint'), K('Espace', 'sauter'), K('Clic G', 'maintenir : armer la pioche, relâcher : frapper', true), K('Clic D / E', 'maintenir : viser (la cible s’accroche), relâcher : lancer la pioche'), K('Souris', 'viser (haut : cavalier)')];
   else if (md === 'lasso') rows = rec?.caught ? [K('Clics répétés', 'se débattre', true), K('Clic D / E', 'maintenir : saisir la corde', true)] : [K('Z / S / Q / D', p.seat ? 'cheval' : 'marcher (vers ton cheval)'), K('Espace', 'sauter'), K('Clic G', 'maintenir (plus long = plus loin), relâcher : lancer', true), K('Souris', 'viser')];
@@ -1392,6 +1416,7 @@ function updateKeys() {
   else if (md === 'pigeon' && fpvOn) rows = [K('Souris', 'viser (la courbe montre la chute)', true), K('Clic G', 'maintenir : puissance, relâcher : lancer', true)];
   else if (md === 'quilles' && fpvOn) rows = p.carry ? [K('Souris', 'viser', true), K('Clic G', 'maintenir puis relâcher : lancer', true)] : [K('Q / D', 'glisser vers un tonneau', true), K('Clic G', 'maintenir : pousser le tonneau', true), K('Clic D', 'le soulever pour le lancer')];
   else if (md === 'quilles' && rec?.i === round.thrower && !p.carry) rows = [K('Q / D', 'se décaler devant un tonneau'), K('Souris', 'viser'), K('Clic G', 'maintenir puis relâcher : pousser', true), K('Clic D', 'soulever un tonneau')];
+  else if (md === 'quilles' && p.punchOnly && p.state !== 'au sol') rows = [K('ZQSD', 'esquiver'), K('Maj', 'courir'), K('Espace', 'sauter'), K('Clic G', 'coup de poing', true)];
   else if (p.ko) rows = [K('Retour', 'nouvelle partie'), K('Tab', 'jouer un autre combattant')];
   else if (p.noFight || G?.round?.mode === 'pigeon' && G.round.shooters && !G.round.shooters.has(G.round.players.find((r) => r.h === p)?.i)) rows = [K('ZQSD', 'esquiver'), K('Maj', 'courir'), K('Espace', 'sauter'), K('Souris', 'caméra')];
   else if (p.state === 'au sol') rows = [K('ZQSD', 'ramper'), K('Clic G', 'se relever', true)];
@@ -1483,6 +1508,28 @@ const TICK = 1 / 60;
 let acc = 0, last = performance.now(), physMs = 0, frameN = 0;
 const tmpP = new THREE.Vector3(), tmpQ = new THREE.Quaternion(), camTarget = new THREE.Vector3(0, 1, 0);
 const camRay = new R.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 }); let camDistS = 3.4, camShake = 0, dilCamExtra = 0;
+// ---------- Train fou : du repère du train (simulation) à la voie du désert (affichage) ----------
+// Juste avant de dessiner : chaque corps est posé sur la voie (wagon sur sa corde, personnage d'après le wagon où il se trouve),
+// les effets suivent le wagon du joueur, la caméra est replacée de même ; tout est remis en place après l'image
+// (le reste du code ne voit que le repère du train).
+const _tq = new THREE.Quaternion(), _tp = {}, _tl = {}, _camP = new THREE.Vector3(), _camQ = new THREE.Quaternion();
+function trainS(alpha) { const tr = round.train; if (net.active) return tr.S + TRAIN.v * Math.min(1, ((performance.now() - (tr.Srecv || performance.now())) / 1000)); return TRAIN.sFront0 + TRAIN.v * (sim.time - tr.t0 - TICK + alpha * TICK); }
+function trainMapView(alpha) {
+  const tr = round?.train; if (!tr || !envKind.startsWith('train')) { if (fxRoot.position.lengthSq() || fxRoot.quaternion.w !== 1) { fxRoot.position.set(0, 0, 0); fxRoot.quaternion.identity(); } return null; }
+  const S = trainS(alpha), refZ = new Map();
+  for (const v of bodyViews) { const p = v.mesh.position; let z = p.z;
+    if (v.human) { z = refZ.get(v.human); if (z === undefined) { z = v.human.parts.trunk.rb.translation().z; refZ.set(v.human, z); } }
+    const F = trainFrame(tr, S, z); mapPoint(F, p, p); const q = frameQuat(F); _tq.set(q.x, q.y, q.z, q.w); v.mesh.quaternion.premultiply(_tq); }
+  // effets : repère du wagon du joueur (ou de ce que regarde la caméra)
+  { const F = trainFrame(tr, S, camTarget.z), o = mapPoint(F, { x: 0, y: 0, z: 0 }, {}), q = frameQuat(F); fxRoot.quaternion.set(q.x, q.y, q.z, q.w); fxRoot.position.set(o.x, o.y, o.z); }
+  // caméra : position et point visé posés chacun sur la voie
+  _camP.copy(camera.position); _camQ.copy(camera.quaternion);
+  const f = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion), L = { x: camera.position.x + f.x * 4, y: camera.position.y + f.y * 4, z: camera.position.z + f.z * 4 };
+  mapPoint(trainFrame(tr, S, camera.position.z), camera.position, _tp); mapPoint(trainFrame(tr, S, L.z), L, _tl);
+  camera.position.set(_tp.x, _tp.y, _tp.z); camera.lookAt(_tl.x, _tl.y, _tl.z);
+  { const ct = mapPoint(trainFrame(tr, S, camTarget.z), camTarget, {}); followSun(ct); }
+  return () => { camera.position.copy(_camP); camera.quaternion.copy(_camQ); };
+}
 let wasBotDuel = false;
 function botDuel() { return !net.active && round?.mode === 'joute' && G?.state === 'play' && !!round.duel?.length && round.duel.every((r) => r.h !== player); }
 const VISUALS = [updatePuddles, updateTrajectory, updateRopes, function dust() { updateDust(performance.now() / 1000); }];
@@ -1556,6 +1603,11 @@ function frame(now) {
     const bx = sh.length ? sh.reduce((a, q) => a + q.x, 0) / sh.length : 0, bz = sh.length ? sh.reduce((a, q) => a + q.z, 0) / sh.length : PIGEON_Z;
     let want = Math.atan2(tp.x - bx, tp.z - bz), d = want - camYaw; d = Math.atan2(Math.sin(d), Math.cos(d)); camYaw += d * Math.min(1, realDt * 8);
     camPitch += (-0.1 - camPitch) * Math.min(1, realDt * 8); pt = { x: pt.x, y: pt.y + 0.8, z: pt.z }; }
+  // Train fou : éliminé, on suit le premier encore à bord ; à bord, caméra un peu plus haute (on voit les toits)
+  const trRec = round?.train && G?.state === 'play' && !killcam ? round.players.find((r) => r.h === player) : null;
+  if (trRec) { if (trRec.out) { const lead = round.players.filter((r) => !r.out).sort((a, b) => b.h.parts.trunk.rb.translation().z - a.h.parts.trunk.rb.translation().z)[0];
+      if (lead) { pt = lead.h.parts.trunk.rb.translation(); if (performance.now() - (lastLookT || 0) > 900) { let d = Math.PI + 0.35 - camYaw; d = Math.atan2(Math.sin(d), Math.cos(d)); camYaw += d * Math.min(1, realDt * 1.2); camPitch += (0.32 - camPitch) * Math.min(1, realDt * 1.5); } } }
+    else pt = { x: pt.x, y: pt.y + 0.35, z: pt.z }; }
   followSun(pt);
   // caméra par-dessus l'épaule droite
   const sx = Math.cos(camYaw) * opts.shoulder, sz = -Math.sin(camYaw) * opts.shoulder;
@@ -1563,8 +1615,8 @@ function frame(now) {
   // la caméra ne traverse pas le plancher du balcon, l'escalier ni les murs : elle se rapproche
   const cdir = { x: Math.sin(camYaw) * Math.cos(camPitch), y: Math.sin(camPitch), z: Math.cos(camYaw) * Math.cos(camPitch) };
   camRay.origin = { x: camTarget.x, y: camTarget.y, z: camTarget.z }; camRay.dir = cdir;
-  const camD = jSpect ? Math.max(camDist, 10 + Math.min(8, Math.hypot(round.duel[0].h.parts.chest.rb.translation().x - round.duel[1].h.parts.chest.rb.translation().x) * 0.25)) : dilDrive ? Math.max(camDist, 7.6) + dilCamExtra : dilSpect ? Math.max(camDist, 9) : pkH ? Math.max(camDist, 5.8) : myCart ? Math.max(camDist, 6.2) : footLasso ? Math.max(camDist, 4.4) : qRun ? Math.max(camDist, 4.2) : camDist;
-  const ch = sim.world.castRay(camRay, camD + 0.2, true, undefined, groups(GROUP.STATIC, GROUP.STATIC), undefined, undefined, (c) => { const b = c.parent(); return !!b && b.isFixed() && !sim.railBodies?.has(b.handle); });
+  const camD = trRec ? (trRec.out ? Math.max(camDist, 7) : Math.max(camDist, 4.2)) : jSpect ? Math.max(camDist, 10 + Math.min(8, Math.hypot(round.duel[0].h.parts.chest.rb.translation().x - round.duel[1].h.parts.chest.rb.translation().x) * 0.25)) : dilDrive ? Math.max(camDist, 7.6) + dilCamExtra : dilSpect ? Math.max(camDist, 9) : pkH ? Math.max(camDist, 5.8) : myCart ? Math.max(camDist, 6.2) : footLasso ? Math.max(camDist, 4.4) : qRun ? Math.max(camDist, 4.2) : camDist;
+  const ch = sim.world.castRay(camRay, camD + 0.2, true, undefined, groups(GROUP.STATIC, GROUP.STATIC), undefined, undefined, (c) => { const b = c.parent(); return !!b && (b.isFixed() || !!sim.camBlock?.has(b.handle)) && !sim.railBodies?.has(b.handle); });
   const dEff = ch ? Math.max(0.4, ch.timeOfImpact - 0.2) : camD;
   camDistS += (dEff - camDistS) * Math.min(1, realDt * (dEff < camDistS ? 25 : 4));
   camera.position.set(camTarget.x + cdir.x * camDistS, camTarget.y + cdir.y * camDistS, camTarget.z + cdir.z * camDistS);
@@ -1643,7 +1695,7 @@ function frame(now) {
     const sw = player.legs.find((l) => l.swing); stepDot.visible = !!sw?.swing.target; if (sw?.swing.target) stepDot.position.set(sw.swing.target.x, 0.014, sw.swing.target.z);
   } else comDot.visible = cpDot.visible = stepDot.visible = false;
   // Marqueur du joueur
-  marker.position.set(pt.x, 0.01, pt.z);
+  marker.position.set(pt.x, 0.01, pt.z); marker.visible = !round?.train;
   for (let i = pushFx.length - 1; i >= 0; i--) { pushFx[i].t -= realDt; if (pushFx[i].t <= 0) { scene.remove(pushFx[i].obj); pushFx.splice(i, 1); } }
   if (opts.debug) { const b = sim.world.debugRender(); dbgGeom.setAttribute('position', new THREE.BufferAttribute(b.vertices, 3)); dbgGeom.setAttribute('color', new THREE.BufferAttribute(b.colors, 4)); }
   // Impacts de baffes : texte flottant + flash
@@ -1660,6 +1712,10 @@ function frame(now) {
       const victim = sim.humans[ev.to]; if (victim && Math.random() < 0.6) fx.bubble(pickWord(['Ouf !', 'Dah !', 'Gloups !']), headPos(victim), { kind: 'react', delay: 0.2, follow: () => headPos(victim) }); }
     else if (ev.type === 'vomit') { const hh = sim.humans[ev.who]; if (hh) { const hd = hh.parts.head.rb; fx.stream(() => { const t = hd.translation(), q = hd.rotation(); const f = new THREE.Vector3(0, -0.06, 0.12).applyQuaternion(new THREE.Quaternion(q.x, q.y, q.z, q.w)); return new THREE.Vector3(t.x + f.x, t.y + f.y, t.z + f.z); }, () => { const q = hd.rotation(); return new THREE.Vector3(0, -0.5, 1).applyQuaternion(new THREE.Quaternion(q.x, q.y, q.z, q.w)); }, CFG.vomitTime * 0.75, 45, 1.0, 'vomit'); } }
     else if (ev.type === 'furnBreak') { const P = new THREE.Vector3(ev.pos.x, ev.pos.y, ev.pos.z); const col = { comptoir: 0x3e2614, 'étagère': 0x6b4226, tabouret: 0x8a2020, tonneau: 0x6b4226 }[ev.kind] ?? 0x7a5030; fx.splinters(P, col, 10 + Math.min(20, Math.round(ev.J / 15))); fx.splinters(P, 0x5a3418, 6); if (camNear(P, 10) && ev.J > 150) camShake = Math.max(camShake, 0.05); }
+    else if (ev.type === 'trainCut' && round?.train) { G.toast?.(`Le ${ev.name} se détache !`); camShake = Math.max(camShake, 0.08); }
+    else if (ev.type === 'trainWarn' && round?.train) { const me = round.players.find((r) => r.h === player); if (me && !me.out && me.wagon === ev.k) { G.toast?.('Ça grince sous tes pieds : ce wagon va lâcher, avance !'); camShake = Math.max(camShake, 0.04); } }
+    else if (ev.type === 'trainOut' && sim.humans[ev.who] === player) G.toast?.(`Éliminé : ${ev.why}. Tu suis la course.`);
+    else if (ev.type === 'tunnelHit' && sim.humans[ev.who] === player) { camShake = Math.max(camShake, 0.25); G.toast?.('Le tunnel t’a balayé du toit !'); }
     else if (ev.type === 'railBreak') { const P = new THREE.Vector3(ev.pos.x, ev.pos.y, ev.pos.z); fx.splinters(P, 0x7a5030, 18); fx.splinters(P, 0xe8dcc4, 8); fx.bubble('Crac !', P, { kind: 'impact', power: 0.9, color: '#ffcf5a' }); }
   }
   if (snd.ready) { snd.pauseMusic?.(!!sim.musicPaused && !!round);
@@ -1677,7 +1733,7 @@ function frame(now) {
   for (const h of humans) for (const f of (h.fallHits || []).splice(0)) { const P = new THREE.Vector3(f.pos.x, f.pos.y, f.pos.z); if (opts.debug) spawnText('-' + f.dmg, P, '#c0c0c0'); if (f.dmg >= 4 && camNear(P)) { fx.bubble(f.dmg > 12 ? 'Boum !' : pickWord(['Bam !', 'Boum !', 'Paf !']), P, { kind: 'impact', power: Math.min(1, f.dmg / 20) }); fx.blood(P, new THREE.Vector3(0, 0.5, 0), Math.min(0.6, f.dmg / 25), f.part === 'head'); } if (FX_ON) h.view.bruise = Math.min(1, h.view.bruise + f.dmg / CFG.hpMax * 0.6); }
   for (let i = hitFx.length - 1; i >= 0; i--) { const f = hitFx[i]; f.t -= realDt; f.obj.position.y += realDt * 0.6; f.obj.material.opacity = Math.max(0, f.t / f.T); if (f.t <= 0) { scene.remove(f.obj); hitFx.splice(i, 1); } }
   updateHud(realDt);
-  if (!(ff > 1 && (frameN = (frameN || 0) + 1) % (skipping ? 12 : 3))) renderer.render(scene, camera);   // en accéléré, on dessine moins souvent
+  if (!(ff > 1 && (frameN = (frameN || 0) + 1) % (skipping ? 12 : 3))) { const undo = trainMapView(alpha); renderer.render(scene, camera); undo?.(); }   // en accéléré, on dessine moins souvent
 }
 const dot = (c, r) => { const m = new THREE.Mesh(new THREE.CircleGeometry(r, 20), new THREE.MeshBasicMaterial({ color: c, depthTest: false })); m.rotation.x = -Math.PI / 2; m.renderOrder = 15; m.visible = false; scene.add(m); return m; };
 const comDot = dot(0xffffff, 0.05), cpDot = dot(0x33ddff, 0.06), stepDot = dot(0x55ff66, 0.05);
@@ -1825,7 +1881,8 @@ initTouch({
     } else if (md === 'quilles') {
       if (rec?.i === round.thrower) { B.attack = p.carry ? { label: 'Lancer', icon: 'barrel' } : { label: 'Pousser', icon: 'barrel', off: !round.barrels?.some((o) => !o.rolled && !o.removed && Math.hypot(o.rb.translation().x - p.parts.trunk.rb.translation().x, o.rb.translation().z - p.parts.trunk.rb.translation().z) < 1.4) };
         B.grab = p.carry ? { label: 'Lâcher', icon: 'hand' } : { label: 'Soulever', icon: 'hand', off: !near }; hint = 'Maintiens Pousser et glisse pour viser'; }
-      else { B.jump = { label: 'Saut', icon: 'jump', off: p.energy < (p.jumpCost ?? CFG.jumpCost) }; B.run = { label: 'Courir', icon: 'run', off: p.energy < (p.sprintFloor ?? 8) }; }
+      else { B.jump = { label: 'Saut', icon: 'jump', off: p.energy < (p.jumpCost ?? CFG.jumpCost) }; B.run = { label: 'Courir', icon: 'run', off: p.energy < (p.sprintFloor ?? 8) };
+        B.attack = { label: 'Baffe', icon: 'fist', off: p.state !== 'debout', hot: !!(p.foe && p.foe.dist < 1.2) }; }   // (coureurs : coups de poing entre eux)
     } else if (md === 'pigeon' && fpvOn) { B.attack = { label: 'Lancer', icon: 'chair', big: true, hot: !!p.carry }; hint = 'Glisse pour viser, maintiens Lancer'; }
     else if (md === 'pigeon' && round.shooters && !round.shooters.has(rec?.i)) { B.jump = { label: 'Saut', icon: 'jump' }; B.run = { label: 'Courir', icon: 'run' }; }
     else {

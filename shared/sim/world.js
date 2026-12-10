@@ -201,19 +201,22 @@ export class Sim {
   }
 
   // Objet composé de primitives (box / cyl / ball). fixed = décor immobile (comptoir, étagères).
-  addBody({ pos, rotY = 0, mass = 5, fixed = false, cols, friction = 0.6, restitution = 0.1, kind = 'objet', drag = false, damping = 0.1, rotZ = 0, q: qIn = null }) {
+  // kinematic : corps piloté par le code (wagons du Train fou), qui pousse les objets et les personnages sans être poussé
+  addBody({ pos, rotY = 0, mass = 5, fixed = false, kinematic = false, cols, friction = 0.6, restitution = 0.1, kind = 'objet', drag = false, damping = 0.1, rotZ = 0, q: qIn = null }) {
     const R = this.R;
     let q = { x: 0, y: Math.sin(rotY / 2), z: 0, w: Math.cos(rotY / 2) };
     if (rotZ) q = M.qmul(q, { x: 0, y: 0, z: Math.sin(rotZ / 2), w: Math.cos(rotZ / 2) });
     if (qIn) q = qIn;
     const allCols = cols; cols = cols.filter((c) => !c.vis);   // (formes purement visuelles : pas de collision)
-    const rb = this.world.createRigidBody((fixed ? R.RigidBodyDesc.fixed() : R.RigidBodyDesc.dynamic().setLinearDamping(damping).setAngularDamping(0.3).setCcdEnabled(mass < 2))
+    const rb = this.world.createRigidBody((fixed ? R.RigidBodyDesc.fixed() : kinematic ? R.RigidBodyDesc.kinematicPositionBased() : R.RigidBodyDesc.dynamic().setLinearDamping(damping).setAngularDamping(0.3).setCcdEnabled(mass < 2))
       .setTranslation(pos.x, pos.y, pos.z).setRotation(q));
     const vol = cols.reduce((v, c) => v + (c.shape === 'box' ? 8 * c.size[0] * c.size[1] * c.size[2] : c.shape === 'cyl' ? 2 * Math.PI * c.size[1] ** 2 * c.size[0] : 4.19 * c.size[0] ** 3), 0);
     const colliders = cols.map((c) => {
       let d = c.shape === 'box' ? R.ColliderDesc.cuboid(...c.size) : c.shape === 'cyl' ? R.ColliderDesc.cylinder(c.size[0], c.size[1]) : R.ColliderDesc.ball(c.size[0]);
       if (c.off) d = d.setTranslation(...c.off);
-      if (c.rotY) d = d.setRotation({ x: 0, y: Math.sin(c.rotY / 2), z: 0, w: Math.cos(c.rotY / 2) });
+      if (c.rotX || c.rotZ) { const qx = { x: Math.sin((c.rotX || 0) / 2), y: 0, z: 0, w: Math.cos((c.rotX || 0) / 2) }, qy = { x: 0, y: Math.sin((c.rotY || 0) / 2), z: 0, w: Math.cos((c.rotY || 0) / 2) }, qz = { x: 0, y: 0, z: Math.sin((c.rotZ || 0) / 2), w: Math.cos((c.rotZ || 0) / 2) };
+        d = d.setRotation(M.qmul(M.qmul(qx, qy), qz)); }   // (même ordre que l'affichage : Euler XYZ de Three.js)
+      else if (c.rotY) d = d.setRotation({ x: 0, y: Math.sin(c.rotY / 2), z: 0, w: Math.cos(c.rotY / 2) });
       if (!fixed) { const v = c.shape === 'box' ? 8 * c.size[0] * c.size[1] * c.size[2] : c.shape === 'cyl' ? 2 * Math.PI * c.size[1] ** 2 * c.size[0] : 4.19 * c.size[0] ** 3; d.setMass(mass * v / vol); }
       d.setFriction(friction).setRestitution(restitution).setCollisionGroups(groups(GROUP.STATIC, 0xffff));
       return this.world.createCollider(d, rb);
@@ -221,7 +224,7 @@ export class Sim {
     const o = { rb, colliders, collider: colliders[0], cols: allCols, fixed, home: { ...pos }, homeQ: q, mass, kind, drag, full: kind === 'bouteille' || kind === 'verre' || kind === 'chope', mat: MATERIAL[kind] || 'wood' };
     // réseau : identifiant stable (même ordre de création des deux côtés) et description pour recréer l'objet chez les clients
     o.nid = this._nid = (this._nid ?? 0) + 1;
-    if (this.netTrack && !fixed) { o.def = { pos: { ...pos }, q, mass, cols: allCols, friction, restitution, kind, drag, damping }; this.netSpawn.push(o); }
+    if (this.netTrack && !fixed) { o.def = { pos: { ...pos }, q, mass, cols: allCols, friction, restitution, kind, drag, damping, kinematic }; this.netSpawn.push(o); }
     (fixed ? this.statics : this.props).push(o); return o;
   }
 
@@ -299,7 +302,7 @@ export class Sim {
     const scx = (SX0 + SX1) / 2, scz = (SZ0 + SZ1) / 2;
     this.addBody({ fixed: true, kind: 'scène', pos: { x: scx, y: 0, z: scz }, friction: 0.9, cols: [B(0, SH / 2, 0, (SX1 - SX0) / 2, SH / 2, (SZ1 - SZ0) / 2, 0x4a2a18), B(0, SH + 0.005, 0, (SX1 - SX0) / 2 - 0.05, 0.005, (SZ1 - SZ0) / 2 - 0.05, 0x7a1a1a)] });
     // marches devant et sur les côtés (on peut aussi tomber de la scène)
-    this.addBody({ fixed: true, pos: { x: scx, y: 0, z: SZ1 + 0.22 }, cols: [B(0, 0.1, 0, (SX1 - SX0) / 2, 0.1, 0.22, 0x5a3420)] });   // (marche sur toute la largeur : plus de rebord de 40 cm où l'on se coince)
+    this.addBody({ fixed: true, pos: { x: -0.9, y: 0, z: SZ1 + 0.22 }, cols: [B(0, 0.1, 0, 0.55, 0.1, 0.22, 0x5a3420)] });
     this.addBody({ fixed: true, pos: { x: SX0 - 0.22, y: 0, z: SZ1 - 0.7 }, cols: [B(0, 0.1, 0, 0.22, 0.1, 0.5, 0x5a3420)] });
     this.addBody({ fixed: true, pos: { x: SX1 + 0.22, y: 0, z: SZ1 - 0.7 }, cols: [B(0, 0.1, 0, 0.22, 0.1, 0.5, 0x5a3420)] });
     // piano droit : très lourd, sur petites roulettes (il glisse), on peut le traîner et le pousser
@@ -564,6 +567,7 @@ export class Sim {
       const B = this.bounds; if (t.y < B.y0 || t.y > B.y1 || t.x < B.x0 || t.x > B.x1 || t.z < B.z0 || t.z > B.z1) h.respawn(this.respawnAt?.(h) || { x: 0, y: 0, z: 0 });
       if (h.lockT > this.time) { const i = h.input; i.x = i.z = 0; i.jump = i.sprint = i.hang = i.bowl = false; }
       if (h.noFight) { const i = h.input; i.attack = i.kick = i.grab = i.push = i.slapL = i.slapR = i.drink = false; i.grabTarget = null; }
+      if (h.punchOnly) { const i = h.input; i.kick = i.grab = i.push = i.drink = false; i.grabTarget = null; }   // (coureurs des Quilles : coups de poing seulement)
       if (h.onlyThrow) { const i = h.input; i.kick = i.push = i.slapL = i.slapR = i.drink = false; if (!h.carry) i.attack = false; if (h.noDrop) i.grab = false; }
       if (h.latRail) { const i = h.input; h._lat = M.clamp(i.lat ?? i.x ?? 0, -1, 1); i.x = i.z = 0; i.sprint = i.jump = false; }   // (lanceur des Quilles : le côté se fait directement, sans marcher)
       h.env = this.envNear(h); this.handleObjects(h);

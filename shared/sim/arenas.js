@@ -1,4 +1,5 @@
 import { buildCanyonRun } from './canyonrun.js';
+import { buildDesert } from './desertmap.js';
 // Décors extérieurs des nouveaux mini-jeux : le canyon des Quilles humaines et la ville du Parcours sur les toits.
 // Même principe que le saloon : du physique (terrain, rochers, bâtiments, caisses) et du décor purement visuel (sim.decor).
 import { CFG, GROUP, groups } from './config.js';
@@ -455,4 +456,6 @@ function buildJoute(sim, withLice = true) {
   jouteFair(sim, J);
   sim.outdoor = { sky: 0xe8c08a, ground: 0xc8955a, fog: [60, 170] };
 }
-export const ARENAS = { bowling: buildBowling, town: buildTown, mine: buildMine, joute: buildJoute, rodeo: buildRodeo, canyon: buildCanyonRun };
+export const ARENAS = { bowling: buildBowling, town: buildTown, mine: buildMine, joute: buildJoute, rodeo: buildRodeo, canyon: buildCanyonRun, desert: buildDesert,
+  // Train fou : la même carte du désert, purement visuelle (la simulation se fait dans le repère du train)
+  train: (sim) => { sim.noTerrainPhysics = true; buildDesert(sim); } };

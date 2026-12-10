@@ -14,16 +14,17 @@
 import { colsState } from '../net/modenet.js';
 import * as M from '../sim/math.js';
 import { CFG, GROUP, groups } from '../sim/config.js';
-import { RUN, runX, runW, runY, runGround, SHORTCUTS, RAVINE, runProgress } from '../sim/canyonrun.js';
+import { desertRoute, desertY, DESERT_ROUTES } from '../sim/desertmap.js';
 import { createHorse, stepHorse, shakeHorse, HORSE } from '../sim/horse.js';
 import { mount, placeHorse, makePick, pickPoint, PICK } from './joute.js';
 import { LASSO_HORSE } from './lasso.js';
 
 export const DILIGENCE_MODE = { id: 'diligence', name: 'Diligence infernale', duration: 240, card: 'Une diligence, des cavaliers à la pioche', len: '4 min',
-  goal: 'Conducteur : traverse le canyon jusqu’à l’arrivée. Cavaliers : mettez la diligence en pièces, assommez le conducteur ou abattez ses chevaux.',
+  goal: 'Conducteur : suis le chemin du désert jusqu’à l’arrivée. Cavaliers : mettez la diligence en pièces, assommez le conducteur ou abattez ses chevaux.',
   brief: ['Un joueur conduit la diligence, tous les autres la poursuivent à cheval ; le conducteur change à chaque manche.',
     'CONDUCTEUR — Z/S : accélérer / freiner, Q/D : tourner. Percute les cavaliers, évite rochers et précipices : chaque choc abîme la diligence.',
-    'CAVALIERS — à cheval comme d’habitude ; clic maintenu : arme la pioche, relâche : frappe la pièce la plus proche (roue, planche, chevaux, conducteur). Raccourcis par la falaise !'],
+    'CAVALIERS — à cheval comme d’habitude ; clic maintenu : arme la pioche, relâche : frappe la pièce la plus proche (roue, planche, chevaux, conducteur).',
+    'Le chemin change à chaque manche : fond du canyon, montée vers les plateaux, descentes raides…'],
   keys: { pc: 'Z/Q/S/D conduire · Cavalier : clic maintenu puis relâché = coup de pioche', touch: 'Joystick : conduire · Pioche : maintenir puis relâcher' },
   rules: ['Cavaliers gagnants : 2 roues perdues, caisse effondrée ou retournée, conducteur assommé, ou les 2 chevaux à terre.', 'Conducteur gagnant : il franchit l’arrivée, ou tous les cavaliers sont tombés de cheval.', 'Un cavalier qui tombe de son cheval est éliminé.'] };
 // chevaux : ceux de l'attelage (puissants, posés) et ceux des cavaliers (plus vifs que la diligence)
@@ -35,7 +36,8 @@ export const TEAM_HORSE = { ...HORSE, gallop: 11.5, accel: 5.8, accelTop: 0.45, 
   grip: 1.1, fallTilt: 62, uprightK: 4600, uprightD: 680, crashDv: 8.5, crashV: 8, crashRam: 11, inputTau: 0.3, brake: 7, brakeRate: 10 };
 export const RIDER_HORSE = { ...LASSO_HORSE, gallop: 13.3, accel: 6.4, crashDv: 6.8, crashV: 7 };
 // la diligence
-export const WAGON = { mass: 330, wheelMass: 28, rR: 0.56, rF: 0.47, k: 3200, c: 700, Fmax: 5200, draft: 2600, rollK: 9000, rollD: 1300, pitchK: 7000, pitchD: 1400, crashDv: 3.4, crashDmg: 24, landDv: 4.2, landDmg: 26, overT: 2.5 };
+export const WAGON = { mass: 330, wheelMass: 28, rR: 0.56, rF: 0.47, k: 3200, c: 700, Fmax: 5200, draft: 2600, rollK: 9000, rollD: 1300, pitchK: 7000, pitchD: 1400, crashDv: 3.4, crashDmg: 24, landDv: 4.2, landDmg: 26, overT: 2.5, climb: 4800 };   // (climb : N par unité de pente, ≈ le poids de la diligence et de ses roues)
+export const BOT_PICK = { cd0: 2.8, cdR: 1.6, dmg: 0.7 };   // cavaliers IA : attente entre deux coups (s), dégâts × dmg
 const HP = { planche: 48, montant: 65, toit: 80, essieu: 140, avant: 120, roue: 105 };
 const WB = 1 << 15, WW = 1 << 14;   // bits de collision : caisse / roues (la caisse et ses roues ne se cognent pas entre elles)
 const GB = groups(GROUP.STATIC | WB, 0xffff & ~WW), GW = groups(GROUP.STATIC | WW, 0xffff & ~WB & ~WW);
@@ -164,20 +166,58 @@ function wagonCrashes(round, sim, W, dt) {
   }
 }
 
+// ---------- le chemin de la manche : obstacles, panneaux, arrivée (le terrain, lui, vient de la carte du désert) ----------
+function buildRoute(sim, P) {
+  const D = sim.decor; let sd0 = 0; for (const c of P.name) sd0 = (sd0 * 31 + c.charCodeAt(0)) >>> 0;
+  let st = sd0 || 7; const r = () => ((st = (st * 1664525 + 1013904223) >>> 0) / 4294967296);
+  const rock = (x, z, hx, hy, hz, yaw, color = 0xa0603e) => sim.addBody({ fixed: true, kind: 'rocher', pos: { x, y: desertY(x, z) + hy - 0.4, z }, q: M.qaxis(0, 1, 0, yaw), friction: 0.8, restitution: 0.2, cols: [{ shape: 'box', size: [hx, hy, hz], color, look: 'rock' }] });
+  sim.runRocks = [];
+  // rochers en bordure qui mordent sur le chemin (on les évite ou on s'y abîme) — aucun dans les 30 premiers mètres
+  // (chemins du désert plus étroits et sinueux que l'ancien canyon : les rochers mordent d'au plus ~0,7 m, jamais là où le
+  //  chemin fait moins de 6 m de demi-largeur ; plus de piliers au milieu du chemin)
+  for (let s = P.start + 30; s < P.finish - 12; s += 22 + r() * 18) { const sd = r() < 0.5 ? -1 : 1, z0 = 0.8 + r() * 1.1, lat = sd * (P.W(s) + z0 * 0.95 - 0.7), q = P.pt(s, lat);
+    if (P.W(s) < 6) continue;
+    if (!globalThis.NO_ROCKS) rock(q.x, q.z, z0, z0 * (0.7 + r() * 0.5), z0, r() * 3); sim.runRocks.push({ x: q.x, z: q.z, s, lat, r: z0 * 1.5 }); }
+  // obstacles physiques : tonneaux et caisses (on les percute, ils volent)
+  const props = [];
+  for (let i = 1; i <= 5; i++) { const s = P.start + (P.finish - P.start) * (i / 6.2) + (r() - 0.5) * 30, c = (r() - 0.5) * Math.min(6, P.W(s) * 1.2);
+    for (let k = 0; k < 4; k++) { const q = P.pt(s + (r() - 0.5) * 3, c + (r() - 0.5) * 3);
+      props.push(k % 2 ? sim.addBody({ kind: 'tonneau', pos: { x: q.x, y: q.y + 0.45, z: q.z }, mass: 22, friction: 0.6, cols: [{ shape: 'cyl', size: [0.42, 0.3], color: 0x7a5030 }, { shape: 'cyl', size: [0.03, 0.31], off: [0, 0.25, 0], color: 0x555555 }, { shape: 'cyl', size: [0.03, 0.31], off: [0, -0.25, 0], color: 0x555555 }] })
+        : sim.addBody({ kind: 'caisse', pos: { x: q.x, y: q.y + 0.36, z: q.z }, rotY: r() * 3, mass: 18, friction: 0.7, cols: [{ shape: 'box', size: [0.35, 0.35, 0.35], color: 0xa07840 }] })); } }
+  sim.runProps = props;
+  // panneaux : départ, descentes raides, virages serrés ; épaves au bord du chemin
+  const sign = (s, sd, text, sub) => { const a = P.at(s), q = P.pt(s, sd * (P.W(s) + 0.8)); D.push({ kind: 'sign', text, sub, size: [2.2, 0.8], pos: [q.x, q.y + 2.1, q.z], rot: [0, a.yaw + Math.PI + (sd > 0 ? -0.5 : 0.5), 0], bg: '#5a3a22', fg: '#f0d8a8' }, { shape: 'box', size: [0.12, 2.0, 0.12], pos: [q.x, q.y + 1.0, q.z], color: 0x5a4030 }); };
+  sign(P.start - 6, -1, 'DILIGENCE', 'Départ');
+  let lastSign = 0; for (let s = P.start + 20; s < P.finish - 20; s += 4) { if (s - lastSign < 70) continue;
+    if (P.grade(s + 15) < -0.16) { sign(s, 1, 'DESCENTE', 'Freinez !'); lastSign = s; }
+    else if (P.grade(s + 15) > 0.18) { sign(s, -1, 'CÔTE RAIDE', 'Fouettez !'); lastSign = s; }
+    else { const dy = Math.atan2(Math.sin(P.yaw(s + 30) - P.yaw(s + 5)), Math.cos(P.yaw(s + 30) - P.yaw(s + 5))); if (Math.abs(dy) > 1.1) { sign(s, dy > 0 ? -1 : 1, 'VIRAGE', 'Dangereux'); lastSign = s; } } }
+  for (let i = 0; i < 4; i++) { const s = P.start + 60 + r() * (P.finish - P.start - 90), sd = r() < 0.5 ? -1 : 1, q = P.pt(s, sd * (P.W(s) + 1.5)); D.push({ kind: 'wagon', pos: [q.x, q.y - 0.25, q.z], yaw: r() * 3, rot: [0.15, r() * 3, 0.35 * sd], seed: i + 3 }, { kind: 'wheel', pos: [q.x + 1.2, q.y + 0.1, q.z + 1.2], r: 0.55, rot: [Math.PI / 2 - 0.2, r() * 3, 0] }); }
+  // l'arrivée : banderole entre deux mâts, panneau
+  { const s = P.finish, a = P.at(s), w = P.W(s) + 0.5, A = P.pt(s, -w), B = P.pt(s, w), C = P.pt(s);
+    D.push({ kind: 'flagpole', pos: [A.x, A.y, A.z], h: 6.5 }, { kind: 'flagpole', pos: [B.x, B.y, B.z], h: 6.5 }, { kind: 'bunting', ends: [[A.x, A.y + 6, A.z], [B.x, B.y + 6, B.z]], sag: 1.2 },
+      { kind: 'sign', text: 'ARRIVÉE', sub: 'Fort Banjos', size: [5, 1.4], pos: [C.x, C.y + 4.6, C.z], rot: [0, a.yaw + Math.PI, 0], bg: '#3a2a20', fg: '#f6e2b0' }); }
+}
+
 // ---------- création de la manche ----------
 export const DIL_START_V = 7, DIL_ATTACK_T = 7;
 export function createDiligence(sim, R, round, players, rng, D, addPlayer) {
   const n = players.length, di = (round.mi || 0) % n;
-  // cap de départ : la direction moyenne de la piste sur les 14 m devant l'attelage (pas la pente locale d'un point)
-  const zW = RUN.start + 6, yaw0 = Math.atan2(runX(zW + 18) - runX(zW + 4), 14), posW = { x: runX(zW), y: runY(zW) + 0.92, z: zW };
+  // le chemin de la manche : un des chemins de la carte du désert (collection « Chemins.001 » de Blender), dans un sens ou dans l'autre
+  const rk = Math.floor(rng() * DESERT_ROUTES.length), rr = rng() < 0.5, F = globalThis.DIL_ROUTE;   // (DIL_ROUTE = [chemin, sens] : tests)
+  const P = F ? desertRoute(F[0], !!F[1]) : desertRoute(rk, rr); sim.route = P;
+  P.start = 22; P.finish = P.L - 14;
+  buildRoute(sim, P);
+  // cap de départ : la direction moyenne du chemin sur les 14 m devant l'attelage (pas la pente locale d'un point)
+  const sW = P.start + 6, pa = P.pt(sW + 4), pb = P.pt(sW + 18), yaw0 = Math.atan2(pb.x - pa.x, pb.z - pa.z), p0 = P.pt(sW), posW = { x: p0.x, y: p0.y + 0.92, z: p0.z };
   const W = buildWagon(sim, posW, yaw0);
   // l'attelage : deux chevaux devant, côte à côte
   const fw = { x: Math.sin(yaw0), z: Math.cos(yaw0) }, rt = { x: fw.z, z: -fw.x };
-  W.horses = [-1, 1].map((s, k) => { const p = { x: posW.x + fw.x * 4.0 + rt.x * s * 0.78, y: runY(zW + 4), z: posW.z + fw.z * 4.0 + rt.z * s * 0.78 };
+  W.horses = [-1, 1].map((s, k) => { const p = { x: posW.x + fw.x * 4.0 + rt.x * s * 0.78, y: 0, z: posW.z + fw.z * 4.0 + rt.z * s * 0.78 }; p.y = desertY(p.x, p.z);
     const H = createHorse(sim, p, yaw0, 5 + k); H.cfg = { ...TEAM_HORSE }; H.team = true; H.side = s; H.hp = 220; H.maxHp = 220; H.bank = 0;
     for (const o of Object.values(H.parts)) for (const c of o.colliders) c.setCollisionGroups(groups(GROUP.STATIC | WB, 0xffff));   /* (l'attelage voit aussi les barrières « diligence seulement » des raccourcis) */
     return H; });
-  round.dil = { W, t: 0, msg: '', winner: null, progress: 0, maxProgress: 0 };
+  round.dil = { W, P, s: sW, t: 0, msg: '', winner: null, progress: 0, maxProgress: 0, route: P.name };
   sim.unbreakable = (o) => !!o.wagonPart || !!o.horse || o.kind === 'pioche' || o.kind === 'banc';
   players.forEach((p, i) => {
     let h;
@@ -186,7 +226,7 @@ export function createDiligence(sim, R, round, players, rng, D, addPlayer) {
       const rec = round.players[round.players.length - 1]; rec.team = 'cocher'; rec.cart = { o: W.chassis };
       h.sitOn(W.bench, sim.world, sim.R); h.seat.t0 = null; round.dil.driver = rec;
     } else {
-      const k = i < di ? i : i - 1, row = Math.floor(k / 3), col = k % 3 - 1, z = RUN.start - 4 - row * 5, pos = { x: runX(z) + col * 3.4, y: runY(z), z };
+      const k = i < di ? i : i - 1, row = Math.floor(k / 3), col = k % 3 - 1, s = P.start - 4 - row * 5, pos = P.pt(s, col * 3.4);
       h = addPlayer(p, i, { x: pos.x, y: pos.y + 2.2, z: pos.z }, yaw0);
       const rec = round.players[round.players.length - 1]; rec.team = 'cavalier';
       const Hs = createHorse(sim, pos, yaw0, i * 3 + 1); Hs.owner = h; Hs.cfg = { ...RIDER_HORSE }; Hs.bank = 0; Hs.noCrashUntil = sim.time + 7; rec.horse = Hs;   /* (départ groupé : pas de carambolage dans les premières secondes) */
@@ -198,11 +238,11 @@ export function createDiligence(sim, R, round, players, rng, D, addPlayer) {
     { const bi = { side: (i + (round.mi || 0)) % 2 ? 1 : -1, hold: 0.3 + rng() * 0.35, aim: null, aimT: 0, cut: null, lane: (rng() - 0.5) * 4 }; round.players[round.players.length - 1].botInit = bi; if (p.bot) Object.assign(h.bot, bi); }   /* (botInit : si un joueur en ligne se déconnecte, l'IA qui le remplace part de ces réglages) */
   });
   // départ lancé : tout le monde roule déjà (sinon l'attelage démarre en crabe et la direction répond en retard)
-  { const v0 = DIL_START_V, Rr = sim.R; sim.world.forEachRigidBody((b) => { if (b.bodyType() !== Rr.RigidBodyType.Dynamic) return; const t = b.translation(); if (t.z > RUN.start + 16) return; b.setLinvel({ x: fw.x * v0, y: 0, z: fw.z * v0 }, true); });
+  { const v0 = DIL_START_V, Rr = sim.R; sim.world.forEachRigidBody((b) => { if (b.bodyType() !== Rr.RigidBodyType.Dynamic) return; const t = b.translation(); if (P.proj(t.x, t.z, P.start).s > P.start + 16 || Math.hypot(t.x - posW.x, t.z - posW.z) > 40) return; b.setLinvel({ x: fw.x * v0, y: 0, z: fw.z * v0 }, true); });
     for (const wh of W.wheels) wh.o.rb.setAngvel({ x: -rt.x * v0 / wh.r, y: 0, z: -rt.z * v0 / wh.r }, true);
     for (const H of [...W.horses, ...round.players.filter((r) => r.horse).map((r) => r.horse)]) { H.vWant = v0; H.thrS = 0.3; } }
   sim.substepHooks.push((dt) => dilSubstep(round, sim, dt));
-  sim.respawnAt = (h) => { const p = h.parts.trunk.rb.translation(); return { x: runX(p.z), y: runY(p.z) + 1, z: p.z }; };
+  sim.respawnAt = (h) => { const p = h.parts.trunk.rb.translation(), q = P.pt(P.proj(p.x, p.z).s); return { x: q.x, y: q.y + 1, z: q.z }; };
 }
 
 // ---------- chaque pas de physique ----------
@@ -226,6 +266,9 @@ function dilSubstep(round, sim, dt) {
     // la traction des chevaux (ils tirent la diligence : sans ça, ils traîneraient 400 kg avec la seule force de leurs pattes)
     const fwH = M.qrot(up[0].body.rb.rotation(), { x: 0, y: 0, z: 1 }), sp = (up.reduce((a, H) => a + H.speed, 0) / up.length);
     if (thr > 0 && sp > 0.4) { const draft = WAGON.draft * up.length / 2 * thr; ch.rb.applyImpulse({ x: fwH.x * draft * dt, y: 0, z: fwH.z * draft * dt }, true); }
+    // en côte (chemins du désert : jusqu'à 30 %) : les chevaux tirent aussi le poids de la diligence dans la pente
+    if (thr > 0) { const cp = ch.rb.translation(), pj = L.P.proj(cp.x, cp.z, L.s), ta = L.P.at(pj.s), dir = Math.sign(fwH.x * ta.tx + fwH.z * ta.tz || 1), g = L.P.grade(pj.s) * dir;
+      if (g > 0.02) { const Fg = WAGON.climb * Math.min(g, 0.4) * thr * up.length / 2; ch.rb.applyImpulse({ x: fwH.x * Fg * dt, y: Fg * g * dt, z: fwH.z * Fg * dt }, true); } }
     // deux chevaux côte à côte : un ressort latéral entre eux (le palonnier)
     if (up.length === 2) { const a = lp(up[0].body, { x: 0, y: 0, z: 0 }), b = lp(up[1].body, { x: 0, y: 0, z: 0 }), d = M.vsub(b, a), dl = M.vlen(d) || 1, e = dl - 1.56, n = M.vscale(d, 1 / dl);
       const rv = M.vdot(M.vsub(up[1].body.rb.linvel(), up[0].body.rb.linvel()), n), f = M.clamp(e * 3500 + rv * 500, -4000, 4000);
@@ -243,7 +286,7 @@ function dilSubstep(round, sim, dt) {
     if (u.y > 0.45 && wl >= 4) { const tq = WAGON.rollK * roll - WAGON.rollD * rr; /* (roll > 0 : côté droit plus bas ; un couple positif autour de l'avant le relève) */ ch.rb.applyTorqueImpulse(M.vscale(f, tq * dt), true); }
     else if (u.y > 0.45) ch.rb.applyTorqueImpulse(M.vscale(f, -WAGON.rollD * 0.5 * rr * dt), true);
     /* tangage : on suit la pente de la piste, mais on refuse le « soleil » (nez planté au pied d'une bosse, cabrage) */
-    { const cp = ch.rb.translation(), sl = Math.atan2(runY(cp.z + 1.5 * Math.sign(f.z || 1)) - runY(cp.z - 1.5 * Math.sign(f.z || 1)), 3), pitch = Math.asin(M.clamp(f.y, -1, 1)), err = pitch - sl, pr = M.vdot(wv, rgt);
+    { const P = L.P, cp = ch.rb.translation(), pj = P.proj(cp.x, cp.z, L.s), ta = P.at(pj.s), sl = Math.atan(P.grade(pj.s) * Math.sign(f.x * ta.tx + f.z * ta.tz || 1)), pitch = Math.asin(M.clamp(f.y, -1, 1)), err = pitch - sl, pr = M.vdot(wv, rgt);
       if (u.y > 0.3) { const tq2 = WAGON.pitchK * err * (Math.abs(err) > 0.12 ? 1 : 0.35) - WAGON.pitchD * pr; ch.rb.applyTorqueImpulse(M.vscale(rgt, tq2 * dt), true); } }
   }
   wagonCrashes(round, sim, W, dt);
@@ -357,6 +400,7 @@ function applyHit(round, sim, r, t, J, dir, pt) {
   if (J < 12) return;   // (trop faible : un simple choc, rien ne casse)
   /* beaucoup de cavaliers (5 à 7) : chacun fait un peu moins de dégâts, réglé pour 3 poursuivants */
   const nR = round.players.filter((x) => x.team === 'cavalier').length; J *= Math.min(1, Math.sqrt(3 / Math.max(1, nR)));
+  if (r.h.isBot) J *= BOT_PICK.dmg;
   if (J < 12) return;
   if (t.kind === 'pièce') damagePart(round, sim, W, t.p, J * 1.05, dir, r);
   else if (t.kind === 'roue') damageWheel(round, sim, W, t.wh, J * 1.0, dir, r);
@@ -380,7 +424,8 @@ function applyHit(round, sim, r, t, J, dir, pt) {
 // ---------- règles ----------
 export function tickDiligence(round, sim, dt, rng) {
   const L = round.dil, W = L.W, ch = W.chassis, d = L.driver; L.t += dt;
-  const p = ch.rb.translation(); L.progress = runProgress(p.z); L.maxProgress = Math.max(L.maxProgress, L.progress); if (d) d.stats.progress = Math.round(L.maxProgress * 100);
+  const p = ch.rb.translation(), P = L.P; { const pj = P.proj(p.x, p.z, L.s); if (Math.abs(pj.s - L.s) > 60) { const pf = P.proj(p.x, p.z); if (pf.d < pj.d - 1) Object.assign(pj, pf); } L.s = pj.s; L.lat = pj.lat; }
+  L.progress = M.clamp((L.s - P.start) / (P.finish - P.start), 0, 1); L.maxProgress = Math.max(L.maxProgress, L.progress); if (d) d.stats.progress = Math.round(L.maxProgress * 100);
   // vue des pièces abîmées à rafraîchir (client)
   if (W.refresh) { W.refresh = false; sim.events.push({ type: 'propRefresh', nid: ch.nid, cols: colsState(ch), t: sim.time }); }
   for (const wh of W.wheels) if (wh.o.refreshView) { wh.o.refreshView = false; sim.events.push({ type: 'propRefresh', nid: wh.o.nid, cols: colsState(wh.o), t: sim.time }); }
@@ -407,26 +452,25 @@ export function tickDiligence(round, sim, dt, rng) {
   const riders = round.players.filter((r) => r.team === 'cavalier'), ridersUp = riders.filter((r) => !r.out).length;
   const wheelsLeft = W.wheels.filter((w) => !w.off).length, structure = 1 - W.lost.planks / W.plankTotal;
   let end = null;
-  if (p.z >= RUN.finish) end = ['cocher', 'La diligence a passé la ligne d’arrivée !'];
+  if (L.s >= P.finish && Math.abs(L.lat) < P.W(L.s) + 6) end = ['cocher', 'La diligence a passé la ligne d’arrivée !'];
   else if (riders.length && ridersUp === 0) end = ['cocher', 'Tous les cavaliers sont tombés de cheval !'];
   else if (wheelsLeft <= 2) end = ['cavaliers', 'Deux roues arrachées : la diligence est hors d’usage !'];
   else if (structure < 0.3) end = ['cavaliers', 'La caisse de la diligence s’est effondrée !'];
   else if (W.overT > WAGON.overT) end = ['cavaliers', 'La diligence s’est renversée !'];
   else if (d?.out) end = ['cavaliers', 'Le conducteur est assommé !'];
-  else if (d && !d.h.seat && d.h.parts.trunk.rb.translation().y < runY(d.h.parts.trunk.rb.translation().z) - 4) end = ['cavaliers', 'Le conducteur est tombé dans le ravin !'];
+  else if (d && !d.h.seat && (() => { const t = d.h.parts.trunk.rb.translation(); return t.y < P.y(P.proj(t.x, t.z, L.s).s) - 6; })()) end = ['cavaliers', 'Le conducteur est tombé dans le ravin !'];
   else if (d && d.offT > 30) end = ['cavaliers', 'Le conducteur n’a pas pu remonter sur son banc !'];
   else if (W.horses.every((H) => H.neutral)) end = ['cavaliers', 'Les deux chevaux de l’attelage sont à terre !'];
-  else if (p.y < runY(p.z) - 6) end = ['cavaliers', 'La diligence est tombée dans le ravin !'];
+  else if (p.y < P.y(L.s) - 7) end = ['cavaliers', 'La diligence a quitté le chemin et dévalé la pente !'];
   else if (round.t > DILIGENCE_MODE.duration) end = ['cavaliers', 'Temps écoulé : la diligence n’est pas arrivée !'];
   if (end) endDiligence(round, sim, end[0], end[1]);
 }
 const RIDER_LIVES = 3, REMOUNT_T = 3.5;
 function remountRider(round, sim, r) {
-  const ch = round.dil.W.chassis.rb.translation(), c = r.h.parts.chest.rb.translation();
-  let z = M.clamp(Math.min(c.z, ch.z - 10), RUN.start - 4, RUN.finish - 12);
-  if (Math.abs(z - RAVINE.z) < RAVINE.half + 5) z = RAVINE.z - RAVINE.half - 6;
-  for (const k of sim.runRocks || []) if (k.pillar && Math.abs(z - k.z) < 4) z = k.z - 5;
-  const sd = r.h.bot?.side ?? (r.h.index % 2 ? 1 : -1), x = runX(z) + sd * Math.min(3, runW(z) - 2.5), y = runY(z), yaw = Math.atan2(runX(z + 1) - runX(z - 1), 2);
+  const L = round.dil, P = L.P, c = r.h.parts.chest.rb.translation();
+  let s = M.clamp(Math.min(P.proj(c.x, c.z, L.s).s, L.s - 10), P.start - 4, P.finish - 12);
+  for (const k of sim.runRocks || []) if (Math.abs(s - k.s) < 4) s = k.s - 5;
+  const sd = r.h.bot?.side ?? (r.h.index % 2 ? 1 : -1), { x, y, z } = P.pt(s, sd * Math.min(3, P.W(s) - 2.5)), yaw = P.yaw(s);
   placeHorse(r.horse, { x, y, z }, yaw); r.horse.noCrashUntil = sim.time + 2.5; r.horse.bank = 0; r.horse.neutral = false;
   mount(sim, r); r.h.limpUntil = 0; r.h.muscle = 1; r.pk = { ph: 'repos', t: 0, c: 0 }; r.balance = 1;
   sim.events.push({ type: 'riderBack', who: r.h.index, lives: RIDER_LIVES - (r.falls || 0), pos: { x, y, z }, t: sim.time });
@@ -449,44 +493,48 @@ export function diligenceBot(h, sim, round, dt, rng, D) {
   if (r.team === 'cocher') return driverBot(h, sim, round, dt, rng, r);
   return chaserBot(h, sim, round, dt, rng, r, D);
 }
-const PILLARS = [62, 296, 372, 528];
 function steerTo(H, gx, gz) { const p = H.body.rb.translation(); let a = Math.atan2(gx - p.x, gz - p.z) - H.heading; a = Math.atan2(Math.sin(a), Math.cos(a)); return a; }
+// (le chemin est décrit par son abscisse s et l'écart latéral lat, droite > 0 : les IA raisonnent dans ce repère)
 function driverBot(h, sim, round, dt, rng, r) {
-  const W = round.dil.W, ch = W.chassis, p = ch.rb.translation(), v = ch.rb.linvel(), sp = Math.hypot(v.x, v.z), inp = h.input, B = h.bot;
+  const L = round.dil, P = L.P, W = L.W, ch = W.chassis, p = ch.rb.translation(), v = ch.rb.linvel(), sp = Math.hypot(v.x, v.z), inp = h.input, B = h.bot;
   if (!h.seat) { inp.getup = true; const b = W.bench.rb.translation(), t = h.parts.trunk.rb.translation(), d = Math.hypot(b.x - t.x, b.z - t.z); if (d > 1) { inp.x = (b.x - t.x) / d; inp.z = (b.z - t.z) / d; } inp.cart = {}; return; }
-  if (globalThis.DUMB_DRIVER && h.seat) { const f = M.qrot(ch.rb.rotation(), { x: 0, y: 0, z: 1 }), tz = p.z + 12, tx = runX(tz) + globalThis.DUMB_DRIVER * Math.sign(Math.sin(sim.time * 0.15) || 1); let e = Math.atan2(tx - p.x, tz - p.z) - Math.atan2(f.x, f.z); e = Math.atan2(Math.sin(e), Math.cos(e)); inp.cart = { push: 1, brake: 0, steer: M.clamp(-e * 2, -1, 1) }; return; }   /* (test : conducteur qui frotte volontairement les parois) */
-  // (direction plus lourde : on anticipe davantage ; mais à l'approche du pont étroit, on regarde plus près pour s'aligner précisément)
-  const nearBridge = p.z > RAVINE.z - 40 && p.z < RAVINE.z + RAVINE.half + 2;
-  const look = nearBridge ? 7 + sp * 0.6 : 11 + sp * 1.35, zA = Math.min(RUN.finish + 20, p.z + look);
-  let gx = runX(zA);
-  // piliers : on passe à côté ; pont : bien au centre ; cavalier tout près : on se rabat dessus (un coup d'épaule)
-  for (const pl of (sim.runRocks || []).filter((k) => k.pillar)) if (p.z > pl.z - 45 && p.z < pl.z + 4) { const c0 = runX(pl.z), sd = (B.pSide ??= (pl.x > c0 ? -1 : 1)), k = M.clamp((p.z - (pl.z - 45)) / 15, 0, 1), want = M.clamp(pl.x + sd * 4.4, c0 - runW(pl.z) + 2.6, c0 + runW(pl.z) - 2.6) - c0; gx = runX(zA) + want * k + (gx - runX(zA)) * (1 - k); B.pDone = pl.z; }   /* (on passe du côté le plus large, sans frôler la paroi) */
-  if (B.pDone && p.z > B.pDone + 4) { B.pSide = null; B.pDone = null; }
-  // rochers en bordure : on s'en écarte
-  for (const k of sim.runRocks || []) { if (k.pillar || k.z < p.z || k.z > p.z + look + 6) continue; const tx = gx + (runX(k.z) - runX(zA)); if (Math.abs(tx - k.x) < k.r + 2.8) gx += Math.sign(tx - k.x || 1) * (k.r + 2.8 - Math.abs(tx - k.x)); }
-  if (Math.abs(zA - RAVINE.z) < 14) gx = runX(zA);
-  const near = round.players.filter((o) => o.team === 'cavalier' && !o.out).map((o) => ({ o, q: o.horse.body.rb.translation() })).filter((e) => Math.hypot(e.q.x - p.x, e.q.z - p.z) < 4.5 && e.q.z > p.z - 1.5 && e.q.z < p.z + 2.5)[0];
-  if (near && Math.abs(zA - RAVINE.z) > 20 && !(sim.runRocks || []).some((k) => k.pillar && k.z > p.z - 4 && k.z < p.z + 30) && rng() < 0.8) gx += M.clamp(near.q.x - p.x, -1.5, 1.5);
-  gx = M.clamp(gx, runX(zA) - runW(zA) + 2.4, runX(zA) + runW(zA) - 2.4);
-  const H = W.horses.find((x) => !x.neutral && !x.fallen) || W.horses[0], a = steerTo(H, gx, zA);
-  const bridge = p.z > RAVINE.z - 34 && p.z < RAVINE.z && sp > 6;   // (pont étroit : on ralentit tôt, on s'aligne, puis on passe)
-  const sharp = (Math.abs(a) > 0.4 && sp > 7) || (Math.abs(a) > 0.25 && sp > 9.5) || bridge;
-  inp.cart = { steer: M.clamp(a * 2.2, -1, 1), push: sharp ? 0 : 1, brake: sharp ? 0.6 : 0, lean: 0 };
+  const pj = P.proj(p.x, p.z, L.s), s = pj.s;
+  if (globalThis.DUMB_DRIVER && h.seat) { const f = M.qrot(ch.rb.rotation(), { x: 0, y: 0, z: 1 }), g = P.pt(s + 12, globalThis.DUMB_DRIVER * Math.sign(Math.sin(sim.time * 0.15) || 1)); let e = Math.atan2(g.x - p.x, g.z - p.z) - Math.atan2(f.x, f.z); e = Math.atan2(Math.sin(e), Math.cos(e)); inp.cart = { push: 1, brake: 0, steer: M.clamp(-e * 2, -1, 1) }; return; }   /* (test : conducteur qui zigzague volontairement) */
+  // (direction lourde : on anticipe ; dans les virages serrés et les descentes raides, on regarde plus près)
+  // bloqué contre un obstacle (rocher, talus) : braquer à fond vers le milieu du chemin pendant 2,5 s, les chevaux tirent de côté
+  B.stuckT = sp < 0.6 && round.t > 8 ? (B.stuckT || 0) + dt : 0;
+  if (B.stuckT > 1.5) B.unstick = 2.5;
+  if (B.unstick > 0) { B.unstick -= dt; const H0 = W.horses.find((x) => !x.neutral && !x.fallen) || W.horses[0], c = P.pt(pj.s + 6, -Math.sign(pj.lat || 1) * 1.5); inp.cart = { steer: Math.sign(steerTo(H0, c.x, c.z)) || 1, push: 1, brake: 0, lean: 0 }; return; }
+  // courbure à venir : le plus fort changement de cap sur 20 m dans les 45 prochains mètres
+  let k0 = 0; for (let d = 0; d <= 25; d += 5) k0 = Math.max(k0, Math.abs(Math.atan2(Math.sin(P.yaw(s + d + 20) - P.yaw(s + d)), Math.cos(P.yaw(s + d + 20) - P.yaw(s + d)))) * (d < 10 ? 1.25 : 1));
+  const steep = P.grade(s + 8) < -0.12;
+  const look = (k0 > 0.6 || steep ? 7 + sp * 0.7 : 11 + sp * 1.35), sA = Math.min(P.L, s + look);
+  let lat = 0;
+  // piliers : on passe à côté (du côté le plus large) ; rochers en bordure : on s'en écarte
+  for (const pl of (sim.runRocks || []).filter((k) => k.pillar)) if (s > pl.s - 45 && s < pl.s + 4) { const sd = (B.pSide ??= (pl.lat > 0 ? -1 : 1)), k = M.clamp((s - (pl.s - 45)) / 15, 0, 1), want = M.clamp(pl.lat + sd * 4.4, -P.W(pl.s) + 2.6, P.W(pl.s) - 2.6); lat = want * k + lat * (1 - k); B.pDone = pl.s; }
+  if (B.pDone && s > B.pDone + 4) { B.pSide = null; B.pDone = null; }
+  for (const k of sim.runRocks || []) { if (k.pillar || k.s < s || k.s > s + look + 6) continue; if (Math.abs(lat - k.lat) < k.r + 2.8) lat += Math.sign(lat - k.lat || 1) * (k.r + 2.8 - Math.abs(lat - k.lat)); }
+  // cavalier tout près sur le flanc : on se rabat dessus (un coup d'épaule)
+  const near = round.players.filter((o) => o.team === 'cavalier' && !o.out).map((o) => ({ o, q: P.proj(o.horse.body.rb.translation().x, o.horse.body.rb.translation().z, s) })).filter((e) => Math.abs(e.q.lat - pj.lat) < 4.5 && e.q.s > s - 1.5 && e.q.s < s + 2.5)[0];
+  if (near && !steep && !(sim.runRocks || []).some((k) => k.pillar && k.s > s - 4 && k.s < s + 30) && rng() < 0.8) lat += M.clamp(near.q.lat - pj.lat, -1.5, 1.5);
+  lat = M.clamp(lat, -P.W(sA) + 2.4, P.W(sA) - 2.4);
+  const g = P.pt(sA, lat), H = W.horses.find((x) => !x.neutral && !x.fallen) || W.horses[0], a = steerTo(H, g.x, g.z);
+  // ralentir : virage serré à venir, cap très faux, descente raide (la diligence pousse les chevaux)
+  const vmax = Math.min(steep ? 6.5 : 99, k0 > 0.25 ? 4 + 2.5 / k0 : 99);   // (9 m/s pour un cap qui tourne de 0,5 rad sur 20 m, 6.5 m/s pour 1 rad, 5.7 m/s pour 1,5 rad)
+  const sharp = (Math.abs(a) > 0.4 && sp > 7) || (Math.abs(a) > 0.25 && sp > 9.5) || sp > vmax;
+  inp.cart = { steer: M.clamp(a * 2.2, -1, 1), push: sharp ? 0 : 1, brake: sharp ? (sp > vmax + 2 ? 1 : 0.6) : 0, lean: 0 };
 }
 function chaserBot(h, sim, round, dt, rng, r, D) {
-  const inp = h.input, B = h.bot, H = r.horse, W = round.dil.W, ch = W.chassis;
+  const inp = h.input, B = h.bot, H = r.horse, L = round.dil, P = L.P, W = L.W, ch = W.chassis;
   if (r.out || !h.seat) { inp.cart = {}; inp.pick = false; return; }
   const me = H.body.rb.translation(), wp = ch.rb.translation(), wv = ch.rb.linvel(), fwW = M.qrot(ch.rb.rotation(), { x: 0, y: 0, z: 1 }), rtW = { x: fwW.z, z: -fwW.x };
-  const dz = wp.z - me.z, dist = Math.hypot(wp.x - me.x, wp.z - me.z);
+  const mj = P.proj(me.x, me.z, B.s ?? L.s); B.s = mj.s;
+  const ds = L.s - mj.s, dist = Math.hypot(wp.x - me.x, wp.z - me.z);
   // cible de la pioche (chaque IA a sa préférence : roues, caisse, chevaux, conducteur)
   if (!B.aim || rng() < dt * 0.05) B.aim = ['roue', 'roue', 'roue', 'pièce', 'cheval', 'conducteur'][Math.floor(rng() * 6)];
   let gx, gz, thr = 1;
-  // raccourci : si la diligence est loin devant et qu'un raccourci commence là, on le prend
-  const sc = globalThis.BOT_CUTS && SHORTCUTS.find((s) => me.z > s.z1 - 6 && me.z < s.z2 - 6 && (B.cut === s || (me.z < s.z1 + 4 && dz > 18)));
-  if (sc) { B.cut = sc; const dx = sc.b.x - sc.a.x, dzz = sc.b.z - sc.a.z, L = Math.hypot(dx, dzz), t = M.clamp(((me.x - sc.a.x) * dx + (me.z - sc.a.z) * dzz) / (L * L), 0, 1) + 12 / L; gx = sc.a.x + dx * Math.min(1, t); gz = sc.a.z + dzz * Math.min(1, t); }
-  else if (dist > 14 || dz > 10) { B.cut = null; gz = Math.min(wp.z + 4, me.z + 14); gx = runX(gz) + B.lane * 0.5; }
+  if (dist > 14 || ds > 10) { const g = P.pt(Math.min(L.s + 4, mj.s + 14), B.lane * 0.5); gx = g.x; gz = g.z; }
   else {
-    B.cut = null;
     // à hauteur de la diligence, sur son flanc (ou à hauteur des chevaux / du conducteur selon la cible)
     const along = B.aim === 'cheval' ? 3.6 : B.aim === 'conducteur' ? 1.9 : B.aim === 'roue' ? -1.0 : 0;
     const off = B.side * (B.aim === 'cheval' ? 2.9 : 2.1), tx = wp.x + rtW.x * off + fwW.x * along + wv.x * 0.25, tz = wp.z + rtW.z * off + fwW.z * along + wv.z * 0.25;
@@ -497,23 +545,27 @@ function chaserBot(h, sim, round, dt, rng, r, D) {
     const lat = (me.x - wp.x) * rtW.x + (me.z - wp.z) * rtW.z, alongW = (me.x - wp.x) * fwW.x + (me.z - wp.z) * fwW.z;
     if (alongW > 1.5 && Math.abs(lat) < 2.6) { const sg = Math.sign(lat || B.side); gx = me.x + rtW.x * sg * 4 + fwW.x * 3; gz = me.z + rtW.z * sg * 4 + fwW.z * 3; thr = H.speed > wsp ? 0.2 : 0.8; }
   }
-  // rochers et piliers devant : on les contourne (même calcul que le conducteur)
-  /* les autres cavaliers : on garde ses distances (pas de carambolage entre poursuivants) */
-  for (const o of round.players) { if (o === r || o.team !== 'cavalier' || o.out || !o.horse) continue; const q = o.horse.body.rb.translation(), ox = q.x - me.x, oz = q.z - me.z;
-    if (Math.abs(ox) < 2.2 && oz > -1 && oz < 4) { gx -= Math.sign(ox || (r.h.index > o.h.index ? 1 : -1)) * (2.2 - Math.abs(ox)) * 1.3; if (oz > 0.5 && oz < 3 && Math.abs(ox) < 1.5) thr = Math.min(thr, 0.3); } }
-  if (!sc) { const hv = H.body.rb.linvel(), hz = Math.max(3, hv.z), horizon = 8 + H.speed * 1.4;
-    for (const k of sim.runRocks || []) { if (k.z < me.z - 1 || k.z > me.z + horizon) continue; const mg = k.r + (k.pillar ? 2.4 : 1.8);
-      const tx = me.x + (gx - me.x) * M.clamp((k.z - me.z) / Math.max(1, gz - me.z), 0, 1), vx = me.x + hv.x / hz * (k.z - me.z);   /* (trajectoire visée et trajectoire actuelle) */
-      const ex = Math.abs(tx - k.x) < Math.abs(vx - k.x) ? tx : vx;
-      if (Math.abs(ex - k.x) < mg) { gx += Math.sign(ex - k.x || B.side) * (mg - Math.abs(ex - k.x)) * 1.6; if (k.z - me.z < 6 + H.speed * 0.5 && Math.abs(vx - k.x) < mg) thr = Math.min(thr, -0.4); } } }
-  // le pont : on se met dans l'axe ; les bords du canyon : on reste dedans
-  if (Math.abs(gz - RAVINE.z) < 12 && !sc) gx = runX(gz);
-  if (!sc) gx = M.clamp(gx, runX(gz) - runW(gz) + 1.2, runX(gz) + runW(gz) - 1.2);
+  /* les autres cavaliers : on garde ses distances (pas de carambolage entre poursuivants) — dans le repère du cheval */
+  { const fh = { x: Math.sin(H.heading), z: Math.cos(H.heading) }, rh = { x: fh.z, z: -fh.x };
+    for (const o of round.players) { if (o === r || o.team !== 'cavalier' || o.out || !o.horse) continue; const q = o.horse.body.rb.translation(), dx = q.x - me.x, dz = q.z - me.z, ox = dx * rh.x + dz * rh.z, oz = dx * fh.x + dz * fh.z;
+      if (Math.abs(ox) < 2.2 && oz > -1 && oz < 4) { const k = -Math.sign(ox || (r.h.index > o.h.index ? 1 : -1)) * (2.2 - Math.abs(ox)) * 1.3; gx += rh.x * k; gz += rh.z * k; if (oz > 0.5 && oz < 3 && Math.abs(ox) < 1.5) thr = Math.min(thr, 0.3); } } }
+  // rochers et piliers devant : on les contourne (trajectoire visée et trajectoire actuelle, dans le repère du chemin)
+  let tg = P.proj(gx, gz, mj.s);
+  { const hv = H.body.rb.linvel(), a0 = P.at(mj.s), vs = Math.max(3, hv.x * a0.tx + hv.z * a0.tz), vl = hv.x * a0.nx + hv.z * a0.nz, horizon = 8 + H.speed * 1.4;
+    for (const k of sim.runRocks || []) { if (k.s < mj.s - 1 || k.s > mj.s + horizon) continue; const mg = k.r + (k.pillar ? 2.4 : 1.8);
+      const tl = mj.lat + (tg.lat - mj.lat) * M.clamp((k.s - mj.s) / Math.max(1, tg.s - mj.s), 0, 1), vlat = mj.lat + vl / vs * (k.s - mj.s);
+      const ex = Math.abs(tl - k.lat) < Math.abs(vlat - k.lat) ? tl : vlat;
+      if (Math.abs(ex - k.lat) < mg) { tg.lat += Math.sign(ex - k.lat || B.side) * (mg - Math.abs(ex - k.lat)) * 1.6; if (k.s - mj.s < 6 + H.speed * 0.5 && Math.abs(vlat - k.lat) < mg) thr = Math.min(thr, -0.4); } } }
+  // on reste sur le chemin
+  tg.lat = M.clamp(tg.lat, -P.W(tg.s) + 1.2, P.W(tg.s) - 1.2); { const g = P.pt(tg.s, tg.lat); gx = g.x; gz = g.z; }
   const a = steerTo(H, gx, gz);
   inp.cart = { steer: M.clamp(a * 2.2, -1, 1), push: thr > 0 ? 1 : 0, brake: thr < 0 ? -thr : 0, lean: 0 };
   // pioche : armer à l'approche, relâcher quand une cible est à portée
   const tgt = riderTarget(round, r); inp.aimYaw = tgt ? Math.atan2(tgt.pos().x - me.x, tgt.pos().z - me.z) : H.heading;
-  if (r.pk.ph === 'repos') inp.pick = dist < 6;
+  // (carte du désert : chemins dégagés, les IA restent facilement collées à la diligence — un coup toutes les 2,4 à 4 s au plus,
+  //  sinon trois IA la mettaient en pièces en 10 s)
+  if (r.pk.ph === 'frappe' && B.lastPh !== 'frappe') B.cd = BOT_PICK.cd0 + rng() * BOT_PICK.cdR; B.lastPh = r.pk.ph;
+  if (r.pk.ph === 'repos') { B.cd = (B.cd || 0) - dt; inp.pick = dist < 6 && B.cd <= 0; }
   else if (r.pk.ph === 'prepa') inp.pick = !(r.pk.t > B.hold && tgt);
   else inp.pick = false;
 }

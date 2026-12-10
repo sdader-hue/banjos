@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { buildHumanParts } from './art.js';
 import { OUTFIT_OPTIONS, PALETTES, DEFAULT_OUTFIT, randomOutfit, cleanOutfit, BOT_NAMES } from '../shared/game/outfit.js';
-import { MODES, ORDER, ALL_MODES, drawModes, fillModes, DIFFICULTY, ZONES, PIGEON, activeZone, resolveSkipped } from '../shared/game/modes.js';
+import { MODES, ORDER, ALL_MODES, drawModes, DIFFICULTY, ZONES, PIGEON, activeZone, resolveSkipped } from '../shared/game/modes.js';
 import { PK_OBST, PK_LIMIT, pkObstacle } from '../shared/game/modes2.js';
 import { CHAIRS } from '../shared/game/modes2.js';
 import { Series } from '../shared/game/series.js';
@@ -293,29 +293,20 @@ export class GameFlow {
   // ----- solo : nombre d'adversaires, difficulté -----
   // tirage de 3 épreuves parmi 7 (mélange équitable) ; refait à chaque ouverture de l'écran ou sur « Nouveau tirage »
   drawModes() { return drawModes(3); }
-  // menu déroulant natif (le plus pratique au téléphone) : « Au hasard » + les 7 épreuves
-  modeSelect(i, cur, cls = 'msel') { return `<select class="${cls}" data-slot="${i}" aria-label="Épreuve ${i + 1}">` + [['?', 'Au hasard'], ...ALL_MODES.map((m) => [m, MODES[m].name])].map(([v, n]) => `<option value="${v}"${v === cur ? ' selected' : ''}>${esc(n)}</option>`).join('') + '</select>'; }
   showSolo(keepDraw = false) {
     this.state = 'solo'; const p = this.prefs;
-    // épreuves choisies (case par case) ; les cases « au hasard » sont tirées parmi les autres
-    p.soloModes ||= ['?', '?', '?'];
-    if (!keepDraw || !this.soloDraw) this.soloDraw = fillModes(p.soloModes, 3);
+    if (!keepDraw || !this.soloDraw) this.soloDraw = this.drawModes();
     const D = this.soloDraw;
     // les 3 épreuves dans l'ordre où elles seront jouées : numéro + nom + une ligne, reliées par des flèches
     const card = (m, i) => hang(plank(`<span class="stepn">${i + 1}</span>` + hd(MODES[m].name.toUpperCase(), 20), { w: 270, h: 62, rot: [-0.6, 0.4, 0.7][i] }) + plank(t(MODES[m].card, '16px var(--ft)'), { w: 256, h: 50, rot: [0.5, -0.3, -0.5][i] }), { rope: 12, rw: 180, d: 0.1 + i * 0.05 });
     this.panel(`${hang(plank(hd('PARTIE SOLO', 44), { w: 440, h: 80, rot: 0.5 }) + plank(t('Une série de 3 épreuves, jouées dans cet ordre :', '19px var(--ft)'), { w: 500, h: 50, rot: -0.5 }), { long: true, rw: 280, style: 'margin-top:10px' })}
-      <div class="steps">${D.map((m, i) => (i ? '<span class="sarr"></span>' : '') + `<div class="mslot">${card(m, i)}${this.modeSelect(i, p.soloModes[i], 'msel cover')}<span class="mtag">${p.soloModes[i] === '?' ? 'au hasard · toucher pour choisir' : 'choisie · toucher pour changer'}</span></div>`).join('')}</div>
+      <div class="steps">${D.map((m, i) => (i ? '<span class="sarr"></span>' : '') + card(m, i)).join('')}</div>
       ${hang(plank(t('LANCER LA SÉRIE'), { a: 'go', w: 460, h: 96, rot: -0.4, cls: 'cta' }), { rope: 20, rw: 280, d: 0.2 })}
       ${hang(joined([hd('ADVERSAIRES', 23) + `<button class="tab pt" data-n="-1" style="font:28px var(--fh);margin-left:14px">-</button>${t(p.bots, '34px var(--fh)', 'gold')}<button class="tab pt" data-n="1" style="font:28px var(--fh)">+</button>`.replace(`>${p.bots}<`, ` id="nbv">${p.bots}<`),
         hd('DIFFICULTÉ', 23) + Object.entries(DIFFICULTY).map(([k, d]) => `<button class="tab pt ${p.difficulty === k ? 'on' : 'off'}" data-d="${k}" style="font:22px var(--ft)">${d.name}</button>`).join('')], 560, { h: 58 }), { rope: 16, rw: 360, d: 0.3 })}
       <div class="row" style="gap:10px">${hang(plank(t('RETOUR', '20px var(--fh)'), { a: 'back', w: 190, h: 54, rot: 0.7, cls: 'sec' }), { rope: 12, rw: 120, d: 0.4 })}${hang(plank(t('AUTRE TIRAGE', '20px var(--fh)'), { a: 'reroll', w: 230, h: 54, rot: -0.5, cls: 'sec' }), { rope: 12, rw: 140, d: 0.42 })}</div>`);
     this.ui.querySelectorAll('[data-n]').forEach((b) => b.onclick = () => { p.bots = Math.max(1, Math.min(7, p.bots + +b.dataset.n)); $('#nbv').textContent = p.bots; });
     this.ui.querySelectorAll('[data-d]').forEach((b) => b.onclick = () => { p.difficulty = b.dataset.d; this.ui.querySelectorAll('[data-d]').forEach((x) => { x.classList.toggle('on', x === b); x.classList.toggle('off', x !== b); }); });
-    this.ui.querySelectorAll('select[data-slot]').forEach((sel) => { sel.onclick = (e) => e.stopPropagation(); sel.onchange = () => { const i = +sel.dataset.slot; p.soloModes[i] = sel.value;
-      // (les cases au hasard gardent leur tirage, sauf si l'épreuve est maintenant prise ailleurs : on la retire)
-      const D = this.soloDraw.map((m, j) => (j === i ? sel.value : m)), keep = D.map((m, j) => (p.soloModes[j] === '?' && (j === i || D.some((x, k) => k !== j && x === m && (p.soloModes[k] !== '?' || k < j))) ? '?' : m));
-      this.soloDraw = fillModes(keep, 3);
-      savePrefs(p); this.showSolo(true); }; });
     this.bind({ back: () => this.showMenu(), reroll: () => this.showSolo(), go: () => { savePrefs(p); this.startSeries({ order: this.soloDraw }); } });
   }
   startSeries(same = null) {
@@ -387,6 +378,7 @@ export class GameFlow {
     else if (R.mode === 'joute') goal = this.jouteGoal(me);
     else if (R.mode === 'lasso') goal = this.lassoGoal(me);
     else if (R.mode === 'diligence') goal = this.diligenceGoal(me, true);
+    else if (R.mode === 'train') goal = this.trainGoal(me, true);
     if (R.over) goal = R.mode === 'pigeon' ? (R.winner === 'tireurs' ? 'Les tireurs gagnent !' : 'Les pigeons ont tenu !') : R.mode === 'quilles' ? (R.winner === 'lanceur' ? 'Le lanceur a tenu !' : `Le lanceur touché ${R.reaches} fois !`) : 'Fin de la manche !';
     const showT = !['chairs', 'parkour'].includes(R.mode);
     return `<div class="mt compact">${showT ? `<span class="time">${fmtT(tl)}</span> ` : ''}${goal}</div>${R.mode === 'parkour' ? this.parkourExtra(R, me) : R.mode === 'mine' ? this.mineExtra(R, me) : ''}`;
@@ -407,6 +399,7 @@ export class GameFlow {
     if (R.mode === 'joute') html += `<div class="sub">${this.jouteGoal(me)}</div>`;
     if (R.mode === 'lasso') html += `<div class="sub">${this.lassoGoal(me)}</div>`;
     if (R.mode === 'diligence') html += `<div class="sub">${this.diligenceGoal(me, false)}</div>`;
+    if (R.mode === 'train') html += this.trainGoal(me, false);
     if (R.mode === 'dm') { const up = R.players.filter((r) => !r.h.ko), guests = R.players.filter((r) => r.joined);
       html += `<div class="sub">Encore debout : <b>${up.length}</b> / ${R.players.length}${guests.length ? ` (dont ${guests.length} client${guests.length > 1 ? 's' : ''} entré${guests.length > 1 ? 's' : ''} dans la bagarre)` : ''} · tes éliminations : <b>${me?.stats.elims ?? 0}</b></div>`;
       const j = R.log?.filter((l) => l.type === 'join' && R.t - l.t < 4).pop(); if (j) html += `<div class="sub warn">${esc(j.who)} entre dans la bagarre !</div>`; }
@@ -464,6 +457,23 @@ export class GameFlow {
     const lives = me.out ? '' : `vies <b>${'●'.repeat(Math.max(0, 3 - (me.falls || 0)))}${'○'.repeat(Math.min(3, me.falls || 0))}</b><span class="tsep"> · </span>`;
     const role = me.out ? '<b class="warn">Éliminé</b> (tu suis la diligence)' : 'Détruis la diligence, ses roues, ses chevaux ou son conducteur !';
     return compact ? `${me.out ? '<b class="warn">Éliminé</b><span class="tsep"> · </span>' : lives}${bar}<span class="tsep"> · </span>${st}` : `${role} ${lives}${bar}<br>${st} · cavaliers en selle <b>${up}</b>/${cav.length}`;
+  }
+  // Train fou : position dans le train, progression vers la locomotive, prochain détachement, tunnel en approche, classement
+  trainGoal(me, compact) {
+    const R = this.round, T = R?.train; if (!T || !me) return '';
+    if (R.over) return compact ? `<b>${esc(T.msg || 'Fin de la manche')}</b>` : `<div class="over">${esc(T.msg || 'Fin de la manche')}</div>`;
+    const nW = T.wagons.length, w = T.wagons[me.wagon], prog = Math.round((me.stats.prog || 0) * 100);
+    const pos = me.out ? `<b class="warn">Éliminé</b> (${esc(me.why || '')})` : w ? `wagon <b>${me.wagon + 1}</b>/${nW} · ${w.name}` : 'entre deux wagons';
+    const cut = T.cutIdx < T.nCut ? Math.max(0, T.cutT[T.cutIdx] - R.t) : null;
+    const cutTxt = cut == null ? 'plus de détachement' : `détachement dans <b${cut < 3.5 ? ' class="warn"' : ''}>${cut.toFixed(0)} s</b>` + (me.wagon === T.cutIdx && !me.out ? ' <b class="warn">— TU ES SUR LE DERNIER WAGON !</b>' : '');
+    const tn = T.tunnelNext, tunTxt = tn && tn.dt < 12 ? (tn.low ? `<b class="warn">tunnel BAS dans ${tn.dt.toFixed(0)} s : descends des toits !</b>` : `tunnel haut dans ${tn.dt.toFixed(0)} s`) : '';
+    const alive = R.players.filter((r) => !r.out), order = [...alive].sort((a, b) => (b.stats.prog || 0) - (a.stats.prog || 0)), rank = order.indexOf(me) + 1;
+    const bar = compact ? `loco <b>${prog} %</b>` : `<span class="bar" style="width:120px"><i style="width:${prog}%;background:#d9a441"></i></span> ${prog} % jusqu’à la locomotive`;
+    if (compact) return `${pos}<span class="tsep"> · </span>${bar}${rank ? `<span class="tsep"> · </span>${rank}<sup>e</sup>` : ''}<span class="tsep"> · </span>${cutTxt}${tunTxt ? '<span class="tsep"> · </span>' + tunTxt : ''}`;
+    let html = `<div class="sub">${pos} · ${bar}</div><div class="sub">${cutTxt}${tunTxt ? ' · ' + tunTxt : ''}</div>`;
+    html += `<div class="scores">${order.map((r) => `<span${r === me ? ' class="me"' : ''}><i style="background:${hex(r.h.outfit.topColor)}"></i>${esc(r.name)} <b>${Math.round((r.stats.prog || 0) * 100)} %</b></span>`).join('')}${R.players.filter((r) => r.out).map((r) => `<span class="out"><s>${esc(r.name)}</s></span>`).join('')}</div>`;
+    if (T.msg && R.t - (T.msgT ?? -9) < 2.5) html += `<div class="over">${esc(T.msg)}</div>`;
+    return html;
   }
   lassoGoal(me) {
     const R = this.round, L = R?.lasso; if (!L || !me) return '';
@@ -607,21 +617,16 @@ export class GameFlow {
     this.net = new NetClient(url, {
       error: (e) => { const el = $('#nerr'); if (el) el.textContent = e; else this.toast(e); },
       welcome: (m) => { history.replaceState(null, '', location.pathname + '?room=' + m.code); },
-      lobby: (m) => { G.lobby = m; G.net?.local?.setMembers(m.members); if (m.state === 'lobby') G.stopHosting(); if (m.state === 'lobby' && ['online', 'lobby'].includes(G.state)) G.showLobby(); },
-      // je suis l'hôte : la série tourne dans mon navigateur
-      hostStart: (m) => { G.stopHosting(); G.net.local = api.hostStart(m, G.net); },
-      input: (m) => G.net?.local?.setInput(m.from, m.i),
-      resync: (m) => G.net?.local?.resync(m.id),
+      lobby: (m) => { G.lobby = m; if (m.state === 'lobby' && ['online', 'lobby'].includes(G.state)) G.showLobby(); },
       phase: (m) => G.netPhase(m),
       round: (m) => { G.series = netSeries(m.series) || G.series; G.round = api.netRound(m, G.net.you.id); G.state = 'play'; G.hide(); G.buildZones(); G.hud.style.display = 'block'; },
       state: (m) => api.netState(m, G.round), snap: (b) => api.netSnap(b),
       reconnecting: (n) => this.toast(`Connexion perdue… nouvelle tentative (${n})`),
-      close: () => { this.stopHosting(); this.toast('Déconnecté du serveur.'); this.net = null; this.showMenu(); },
+      close: () => { this.toast('Déconnecté du serveur.'); this.net = null; this.showMenu(); },
     });
     if (code) this.net.join(code, this.outfit); else this.net.create(this.outfit);
   }
-  stopHosting() { if (this.net?.local) { this.net.local.stop(); this.net.local = null; } }
-  leaveOnline() { this.stopHosting(); this.net?.close(); this.net = null; this.lobby = null; history.replaceState(null, '', location.pathname); this.api.netLeave?.(); this.showMenu(); }
+  leaveOnline() { this.net?.close(); this.net = null; this.lobby = null; history.replaceState(null, '', location.pathname); this.api.netLeave?.(); this.showMenu(); }
   toast(t) { let el = $('#toast'); if (!el) { el = document.createElement('div'); el.id = 'toast'; el.className = 'kM1'; document.body.appendChild(el); } el.textContent = t; el.style.opacity = 1; clearTimeout(this.toastT); this.toastT = setTimeout(() => { el.style.opacity = 0; }, 3500); }
   // salle d'attente : joueurs (et leurs tenues), prêts ou pas, réglages de l'hôte, lien d'invitation
   // salle d'attente : une affiche WANTED par joueur sur un mur de planches, réglages de l'hôte, lien d'invitation
@@ -641,12 +646,11 @@ export class GameFlow {
       <div class="row">${hang(plank(t('Copier le lien', '21px var(--ft)', 'on'), { a: 'copy', w: 300, h: 58, rot: 0.6 }), { rope: 14, rw: 190, d: 0.1 })}${hang(plank(t('MON COWBOY', '22px var(--fh)'), { a: 'custom', w: 260, h: 58, rot: -0.7 }), { rope: 14, rw: 160, d: 0.12 })}</div>
       ${hang(`<div class="wall" style="width:min(1180px,96vw)">${joined(Array(rows).fill({ html: '', h: (100 / rows) + '%' }), 1180)}<div class="over">${posters}</div></div>`, { rope: 16, rw: 700, d: 0.15 })}
       ${hang(joined([host ? hd('IA EN PLUS', 21) + `<button class="tab pt" data-n="-1" style="font:26px var(--fh);margin-left:8px">-</button>${t(nb, '30px var(--fh)', 'gold')}<button class="tab pt" data-n="1" style="font:26px var(--fh);margin-right:30px">+</button>` + Object.entries(DIFFICULTY).map(([k, d]) => `<button class="tab pt ${L.cfg.difficulty === k ? 'on' : 'off'}" data-d="${k}" style="font:21px var(--ft)">${d.name}</button>`).join('')
-        : t(`IA en plus : ${L.cfg.bots} · difficulté : ${DIFFICULTY[L.cfg.difficulty].name}`, '20px var(--ft)'), (host ? hd('ÉPREUVES', 21) + [0, 1, 2].map((i) => this.modeSelect(i, L.cfg.modes?.[i] || '?')).join('') : t('Épreuves : ' + [0, 1, 2].map((i) => (MODES[L.cfg.modes?.[i]]?.name || 'au hasard')).join(' · '), '19px var(--ft)')), `<span id="nerr" class="pt" style="font:18px var(--ft);color:#ffb08a">${host ? (allReady ? 'Tout le monde est prêt !' : 'En attente que chacun soit prêt…') : ''}</span>`], 900, { h: 60 }), { rope: 16, rw: 600, d: 0.2 })}
+        : t(`IA en plus : ${L.cfg.bots} · difficulté : ${DIFFICULTY[L.cfg.difficulty].name}`, '20px var(--ft)'), `<span id="nerr" class="pt" style="font:18px var(--ft);color:#ffb08a">${host ? (allReady ? 'Tout le monde est prêt !' : 'En attente que chacun soit prêt…') : ''}</span>`], 900, { h: 60 }), { rope: 16, rw: 600, d: 0.2 })}
       <div class="row">${host ? hang(plank(t(allReady ? 'LANCER LA SÉRIE' : 'EN ATTENTE…'), { a: 'start', w: 320, h: 72, rot: -0.6, disabled: !allReady }), { rope: 20, rw: 200, d: 0.25 }) : hang(plank(t(mine?.ready ? 'PAS PRÊT' : 'JE SUIS PRÊT !'), { a: 'ready', w: 320, h: 72, rot: -0.6 }), { rope: 20, rw: 200, d: 0.25 })}
         ${hang(plank(t('QUITTER'), { a: 'quit', w: 190, h: 68, rot: 0.7 }), { rope: 20, rw: 120, d: 0.3 })}</div>`, 'wide');
     if (host) { this.ui.querySelectorAll('[data-n]').forEach((b) => b.onclick = () => this.net.send({ t: 'cfg', cfg: { ...L.cfg, bots: Math.max(0, Math.min(8 - L.members.length, nb + +b.dataset.n)) } }));
-      this.ui.querySelectorAll('[data-d]').forEach((b) => b.onclick = () => this.net.send({ t: 'cfg', cfg: { ...L.cfg, difficulty: b.dataset.d } }));
-      this.ui.querySelectorAll('select[data-slot]').forEach((sel) => sel.onchange = () => { const modes = [0, 1, 2].map((i) => L.cfg.modes?.[i] || '?'); modes[+sel.dataset.slot] = sel.value; this.net.send({ t: 'cfg', cfg: { ...L.cfg, modes } }); }); }
+      this.ui.querySelectorAll('[data-d]').forEach((b) => b.onclick = () => this.net.send({ t: 'cfg', cfg: { ...L.cfg, difficulty: b.dataset.d } })); }
     this.bind({ copy: () => { navigator.clipboard?.writeText(link).then(() => this.toast('Lien copié : envoie-le à tes amis !'), () => this.toast(link)); },
       ready: () => this.net.send({ t: 'ready', ready: !mine?.ready }), start: () => { if (allReady) this.net.send({ t: 'start' }); }, quit: () => this.leaveOnline(),
       custom: () => this.showCustom(() => { this.net.send({ t: 'outfit', outfit: this.outfit }); this.state = 'lobby'; this.showLobby(); }) });

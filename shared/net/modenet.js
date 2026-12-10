@@ -2,6 +2,7 @@
 // résumé de manche (5 fois par seconde) et recopié chez les joueurs, dont la simulation ne calcule rien.
 // On n'envoie que ce que l'affichage lit : cordes du lasso, duel en cours, dégâts de la diligence, phases de la pioche,
 // allure des chevaux. Les positions des corps passent, elles, par les instantanés binaires (proto.js).
+import { trainNetOut, trainNetIn } from '../game/train.js';
 const f2 = (x) => +(+x || 0).toFixed(2);
 
 // tous les chevaux de la manche (on les repère par l'identifiant réseau de leur corps)
@@ -17,6 +18,7 @@ function colsState(o) { return o.cols.map((c) => [c.color ?? 0, f2(c.rotZ), f2(c
 export function applyColsState(o, st) { if (!o || !st) return; st.forEach(([color, rz, ry, hid], i) => { const c = o.cols[i]; if (!c) return; c.color = color; c.rotZ = rz; c.rotY = ry; c.hidden = !!hid; }); }
 
 export function modeNetOut(round) {
+  if (round.mode === 'train') return trainNetOut(round);
   const hs = horsesOf(round).map((H) => [H.body.nid, f2(H.speed), H.gait || '', H.fallen ? 1 : 0, H.neutral ? 1 : 0]);
   const pk = (r) => [r.pk?.ph || '', f2(r.pk?.c)];
   if (round.mode === 'lasso') { const L = round.lasso;
@@ -35,6 +37,7 @@ export function modeNetOut(round) {
 
 export function modeNetIn(round, ex, byNid) {
   if (!ex) return;
+  if (round.mode === 'train') return trainNetIn(round, ex);
   const byIdx = (i) => round.byIdx.get(i);
   const hm = new Map(horsesOf(round).map((H) => [H.body.nid, H]));
   for (const [nid, speed, gait, fallen, neutral] of ex.hs || []) { const H = hm.get(nid); if (H) Object.assign(H, { speed, gait, fallen: !!fallen, neutral: !!neutral }); }
